@@ -107,7 +107,16 @@ pub struct SceneModeSelect {
 
 impl SceneModeSelect {
     pub async fn new(device: &ServiceDevice, state: &StateHandle) -> anyhow::Result<Option<Self>> {
-        let scenes = state.device_list_scenes(device).await?;
+        // Govee answers some devices, such as app groups, with "devices not
+        // exist". Treat that as a device with no scenes, so one device
+        // never stops every other device from reaching Home Assistant.
+        let scenes = match state.device_list_scenes(device).await {
+            Ok(scenes) => scenes,
+            Err(err) => {
+                log::error!("Unable to list scenes for {device}: {err:#}");
+                vec![]
+            }
+        };
         if scenes.is_empty() {
             return Ok(None);
         }

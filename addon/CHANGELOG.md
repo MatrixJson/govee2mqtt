@@ -5,6 +5,18 @@ own entries below are maintained by hand, because its add-on versions are
 pinned in `addon/config.yaml` rather than tagged, and git-cliff sections the
 changelog by tag.
 
+## [2026.12.11.1] - 2026-12-11 18:06
+
+### 🐛 Bug Fixes
+
+- Keep every device in hass when Govee won't list one device's scenes
+
+Govee answers app groups with "devices not exist" when asked for their scenes.
+The Mode/Scene select treated that as fatal, so registering with hass stopped
+and no Govee device came back after a restart. A device whose scenes can't be
+listed now gets no Mode/Scene select, the same way its light entity already
+gets an empty effect list, and every other device still registers.
+
 ## [2026.08.29.6] - 2026-08-29 01:41
 
 ### 🐛 Bug Fixes
