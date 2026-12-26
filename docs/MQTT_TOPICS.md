@@ -31,7 +31,7 @@ arrive over a separate connection to Govee and need nothing from your broker.
 | `gv2mqtt/light/<id>/part/<part>/command` | Experimental: the same JSON as a zone light, for one part of an H16B0, H60B0 or H7025 |
 | `gv2mqtt/switch/<id>/command/<instance>` | `ON` or `OFF`. `<instance>` is Govee's name, such as `powerSwitch` |
 | `gv2mqtt/fan/<id>/command` | `ON` or `OFF` |
-| `gv2mqtt/fan/<id>/set-percentage` | A speed step number |
+| `gv2mqtt/fan/<id>/set-percentage` | A speed step number. `0` is off |
 | `gv2mqtt/number/<id>/command/<mode_name>/<work_mode>` | A whole number, the setting for that work mode |
 | `gv2mqtt/humidifier/<id>/set-mode` | A work mode name |
 | `gv2mqtt/humidifier/<id>/set-target` | A target humidity in percent |
@@ -76,7 +76,7 @@ arrive over a separate connection to Govee and need nothing from your broker.
 | `gv2mqtt/light/<id>/part/<part>/state` | Experimental part light state as JSON |
 | `gv2mqtt/switch/<id>/<instance>/state` | `ON` or `OFF` |
 | `gv2mqtt/fan/<id>/state` | Fan power |
-| `gv2mqtt/fan/<id>/notify-percentage`, `notify-preset-mode`, `notify-oscillation` | Fan speed, preset and oscillation |
+| `gv2mqtt/fan/<id>/notify-percentage`, `notify-preset-mode`, `notify-oscillation`, `notify-direction` | Fan speed, preset, oscillation, and the direction of a ceiling fan |
 | `gv2mqtt/humidifier/<id>/state`, `notify-mode`, `notify-target` | Humidifier state |
 | `gv2mqtt/number/<id>/state/<mode_name>` | A work mode setting |
 | `gv2mqtt/sensor/<unique_id>/state` | A sensor value |

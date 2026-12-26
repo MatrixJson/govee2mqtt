@@ -6,6 +6,8 @@
 //! confirms it. A report that says otherwise only counts once [`SETTLED_AFTER`]
 //! has passed since the command.
 //!
+//! The speed of a ceiling fan follows the same rule, as a [`Request`] of its own.
+//!
 //! The main power switch is not covered. It has rules of its own by route.
 
 use std::collections::BTreeMap;
@@ -19,33 +21,63 @@ const SETTLED_AFTER: Duration = Duration::from_secs(25);
 /// polls that follow one
 pub const RECHECK_AFTER: Duration = Duration::from_secs(35);
 
+/// What was asked for, and whether a report has said otherwise
 #[derive(Clone, Copy, Debug)]
-struct Request {
-    on: bool,
+pub struct Request<T> {
+    value: T,
     at: Instant,
     /// A report has said otherwise since
     disputed: bool,
 }
 
-impl Request {
+impl<T: Copy + PartialEq> Request<T> {
+    pub fn new(value: T, now: Instant) -> Self {
+        Self {
+            value,
+            at: now,
+            disputed: false,
+        }
+    }
+
     fn is_settled(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.at) >= SETTLED_AFTER
+    }
+
+    /// What is left of the request once the device has reported `value`.
+    /// `None`: go by the reports from now on.
+    #[must_use]
+    pub fn after_report(mut self, value: T, now: Instant) -> Option<Self> {
+        if self.value == value || self.is_settled(now) {
+            return None;
+        }
+        self.disputed = true;
+        Some(self)
+    }
+
+    /// What to show whatever was reported. `None`: go by that.
+    pub fn shown(&self, now: Instant) -> Option<T> {
+        (!self.disputed || !self.is_settled(now)).then_some(self.value)
+    }
+
+    /// Whether a report disputes it, too soon to tell which is right
+    pub fn is_unsettled(&self, now: Instant) -> bool {
+        self.disputed && !self.is_settled(now)
+    }
+
+    /// Whether it turned out not to be followed
+    pub fn is_overruled(&self, now: Instant) -> bool {
+        self.disputed && self.is_settled(now)
     }
 }
 
 /// By the instance name of the switch
 #[derive(Clone, Default, Debug)]
-pub struct ToggleRequests(BTreeMap<String, Request>);
+pub struct ToggleRequests(BTreeMap<String, Request<bool>>);
 
 impl ToggleRequests {
     /// The device was told to switch `instance`
     pub fn asked(&mut self, instance: &str, on: bool, now: Instant) {
-        let request = Request {
-            on,
-            at: now,
-            disputed: false,
-        };
-        self.0.insert(instance.to_string(), request);
+        self.0.insert(instance.to_string(), Request::new(on, now));
     }
 
     /// Goes back to what the device reports
@@ -55,36 +87,29 @@ impl ToggleRequests {
 
     /// The device reported `instance`
     pub fn reported(&mut self, instance: &str, on: bool, now: Instant) {
-        let Some(request) = self.0.get_mut(instance) else {
+        let Some(request) = self.0.remove(instance) else {
             return;
         };
-        if request.on != on && !request.is_settled(now) {
-            request.disputed = true;
-        } else {
-            self.0.remove(instance);
+        if let Some(request) = request.after_report(on, now) {
+            self.0.insert(instance.to_string(), request);
         }
     }
 
     /// What to show for `instance` whatever was reported. `None`: go by that.
     pub fn shown(&self, instance: &str, now: Instant) -> Option<bool> {
-        self.0
-            .get(instance)
-            .filter(|request| !request.disputed || !request.is_settled(now))
-            .map(|request| request.on)
+        self.0.get(instance)?.shown(now)
     }
 
     /// Whether a report disputes a command that is too recent to tell
     pub fn is_any_unsettled(&self, now: Instant) -> bool {
-        self.0
-            .values()
-            .any(|request| request.disputed && !request.is_settled(now))
+        self.0.values().any(|request| request.is_unsettled(now))
     }
 
     /// Whether the last command for `instance` turned out not to be followed
     pub fn is_overruled(&self, instance: &str, now: Instant) -> bool {
         self.0
             .get(instance)
-            .is_some_and(|request| request.disputed && request.is_settled(now))
+            .is_some_and(|request| request.is_overruled(now))
     }
 }
 
@@ -147,6 +172,20 @@ mod test {
 
         requests.forget(SWITCH);
         assert_eq!(requests.shown(SWITCH, at(start, 1)), None);
+    }
+
+    #[test]
+    fn a_speed_that_is_not_followed_gives_way_to_the_reports() {
+        let start = Instant::now();
+        let request = Request::new(1u8, start);
+        let request = request.after_report(3, at(start, 2)).unwrap();
+        assert_eq!(request.shown(at(start, 2)), Some(1));
+        assert!(request.is_unsettled(at(start, 2)));
+
+        assert_eq!(request.shown(at(start, 25)), None);
+        assert!(request.is_overruled(at(start, 25)));
+        assert!(request.after_report(3, at(start, 26)).is_none());
+        assert!(request.after_report(1, at(start, 3)).is_none());
     }
 
     #[test]

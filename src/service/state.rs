@@ -1043,9 +1043,17 @@ impl State {
 
         log::info!("Using Platform API to set {device} fan to {name}");
         client.control_device(info, capability, value).await?;
-        self.device_mut(&device.sku, &device.id)
-            .await
-            .commanded_fan_speed = u8::try_from(value).ok();
+        if let Ok(speed) = u8::try_from(value) {
+            self.device_mut(&device.sku, &device.id)
+                .await
+                .note_fan_speed_request(speed);
+            crate::service::hass::recheck_request_later(
+                self.clone(),
+                device.id.clone(),
+                FAN_SPEED_INSTANCE.to_string(),
+                Device::is_fan_speed_request_overruled,
+            );
+        }
         self.notify_of_state_change(&device.id).await
     }
 
@@ -2983,7 +2991,8 @@ impl State {
         // alone: it never hides a controllable scene and never loses a thumbnail that exists.
         if let Some(client) = platform_client {
             if let Some(info) = &device.http_device_info {
-                let names = sort_and_dedup_scenes(client.list_scene_names(info).await?);
+                let mut names = sort_and_dedup_scenes(client.list_scene_names(info).await?);
+                remove_fan_speeds(device, info, &mut names);
                 if !names.is_empty() {
                     let media = scene_media_by_name(&device.sku).await;
                     return Ok(SceneCatalogCache {
@@ -3439,6 +3448,15 @@ impl State {
         }
 
         Ok(())
+    }
+}
+
+/// Govee lists the speeds of a ceiling fan among the effects of its light. The
+/// fan entity and the Fan Speed select set those.
+fn remove_fan_speeds(device: &Device, info: &HttpDeviceInfo, names: &mut Vec<String>) {
+    if device.is_ceiling_fan() {
+        let speeds = info.fan_speed_names();
+        names.retain(|name| !speeds.contains(name));
     }
 }
 
@@ -4554,6 +4572,23 @@ mod tests {
             ]),
             "remove empty entries/categories without losing names, order, grouping or media"
         );
+    }
+
+    #[test]
+    fn the_speeds_of_a_ceiling_fan_are_not_effects_of_its_light() {
+        let info: HttpDeviceInfo = crate::platform_api::from_json(include_str!(
+            "../../test-data/h1310_platform_metadata.json"
+        ))
+        .unwrap();
+        let listed = ["Aurora", "Speed 1", "Speed 6", "Speed 7"].map(String::from);
+
+        let mut names = listed.to_vec();
+        remove_fan_speeds(&Device::new("H1310", "AA:BB"), &info, &mut names);
+        assert_eq!(names, vec!["Aurora", "Speed 7"]);
+
+        let mut names = listed.to_vec();
+        remove_fan_speeds(&Device::new("H6072", "AA:BB"), &info, &mut names);
+        assert_eq!(names, listed);
     }
 
     fn undoc_scene(name: &str, code: u16) -> crate::undoc_api::LightEffectScene {

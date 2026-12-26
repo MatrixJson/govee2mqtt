@@ -569,6 +569,9 @@ pub async fn mqtt_fan_set_percentage(
 ) -> anyhow::Result<()> {
     log::info!("mqtt_fan_set_percentage: {id}: {ordinal}");
     let device = state.resolve_device_for_control(&id).await?;
+    if device.is_ceiling_fan() {
+        return crate::hass_mqtt::ceiling_fan::set_speed(&state, &device, ordinal).await;
+    }
 
     // `with_device` fails when there is no workMode capability at all, but an
     // on/off-only fan can still legitimately receive ordinal 0.

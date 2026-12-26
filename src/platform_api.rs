@@ -966,8 +966,32 @@ where
 pub const HDMI_SOURCE_INSTANCE: &str = "hdmiSource";
 /// The `Mode` capability that sets the speed of a ceiling fan
 pub const FAN_SPEED_INSTANCE: &str = "fanSpeedMode";
+/// Switches the fan of a ceiling fan, whose `powerSwitch` is its light
+pub const FAN_TOGGLE_INSTANCE: &str = "fanToggle";
+/// Reverses the blades of a ceiling fan
+pub const REVERSE_AIRFLOW_INSTANCE: &str = "reverseAirflowToggle";
 
 impl HttpDeviceInfo {
+    /// The names Govee gives the speeds of a ceiling fan
+    pub fn fan_speed_names(&self) -> Vec<String> {
+        match self
+            .capability_by_instance(FAN_SPEED_INSTANCE)
+            .and_then(|cap| cap.parameters.as_ref())
+        {
+            Some(DeviceParameters::Enum { options }) => {
+                options.iter().map(|o| o.name.clone()).collect()
+            }
+            _ => vec![],
+        }
+    }
+
+    pub fn fan_speed_name(&self, speed: u8) -> Option<String> {
+        let cap = self.capability_by_instance(FAN_SPEED_INSTANCE)?;
+        self.fan_speed_names()
+            .into_iter()
+            .find(|name| cap.enum_parameter_by_name(name) == Some(speed.into()))
+    }
+
     pub fn capability_by_instance(&self, instance: &str) -> Option<&DeviceCapability> {
         self.capabilities
             .iter()
