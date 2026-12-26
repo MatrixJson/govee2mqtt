@@ -1,8 +1,7 @@
 ARG BUILD_FROM
-# The add-on copies its binary out of the standalone image. CI pins this to the
-# release being built. The default serves Supervisor local builds, which pass
-# only BUILD_FROM.
-ARG GOVEE_IMAGE=ghcr.io/fleshinachair/govee2mqtt-revived:latest
+# The add-on copies its binary out of the standalone image, which CI publishes
+# as latest before it builds the add-on
+ARG GOVEE_IMAGE=ghcr.io/matrixjson/govee2mqtt:latest
 FROM ${GOVEE_IMAGE} AS govee2mqtt
 FROM $BUILD_FROM
 COPY run.sh /run.sh

@@ -1,3 +1,3 @@
-name: Govee to MQTT (Revived)
-url: https://github.com/fleshinachair/govee2mqtt-revived
-maintainer: fleshinachair
+name: Govee to MQTT Bridge (MatrixJson fork)
+url: https://github.com/MatrixJson/govee2mqtt
+maintainer: Jason Willett

@@ -1,651 +1,109 @@
 # Changelog
 
-## Eighty-seventh pre-release
+Entries up to 2026.03.25 were generated from the git commit history. The fork's
+own entries below are maintained by hand, because its add-on versions are
+pinned in `addon/config.yaml` rather than tagged, and git-cliff sections the
+changelog by tag.
 
-- Extra switches, such as oscillation or a ring light, no longer flip back when a late report comes in
-- New setting, off by default: Show Unknown States, for lights, power switches and humidifiers that nothing has reported on
+## [2026.12.26.1] - 2026-12-26
 
-Not tried on real devices yet. Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+This release moves the fork onto
+[govee2mqtt-revived](https://github.com/fleshinachair/govee2mqtt-revived)
+2026.12.24.2028, and adds the ceiling fan entities on top of it. Its own
+changes are in `RELEASE_NOTES.md`.
 
-## Eighty-sixth pre-release
+### 🚀 Features
 
-- H60A1: two experimental switches, for the panel and the ring. They start disabled, need the Govee account, and nobody has tried them yet
+- Ceiling fans show whether they run, their speed, and their direction, and
+  follow the remote control and the Govee app
+- Ceiling fans get a Fan Speed select, and lights get scene controls
+- The web page opens inside Home Assistant
 
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+### 🐛 Bug Fixes
 
-## Eighty-fifth pre-release
+- A new fan speed no longer flips back to the old one for a few seconds
 
-- Any light that reports its brightness as more than 100% now shows the right number, not only the three models we knew of
-- The log and the problem report now show when a light ignored an on, off or brightness command that Govee accepted
-- An entity that cannot work out its state no longer stops the others from updating
-- Mode/Scene of purifiers, humidifiers and other devices that are not lights goes empty when a scene has ended
+## [2026.12.11.1] - 2026-12-11 18:06
 
-Not tried on real devices yet. Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+### 🐛 Bug Fixes
 
-## Eighty-fourth pre-release
+- Keep every device in hass when Govee won't list one device's scenes
 
-- H1310 ceiling fan: the fan and light switches show their real state (needs your Govee account), and there is a Fan Speed select
-- H7129 air purifier: PM2.5 sensor, and the nightlight and mode follow the unit and the Govee app (needs your Govee account)
-- The log says why Govee refused a command, when Govee gives a reason
+Govee answers app groups with "devices not exist" when asked for their scenes.
+The Mode/Scene select treated that as fatal, so registering with hass stopped
+and no Govee device came back after a restart. A device whose scenes can't be
+listed now gets no Mode/Scene select, the same way its light entity already
+gets an empty effect list, and every other device still registers.
 
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+## [2026.08.29.6] - 2026-08-29 01:41
 
-## Eighty-third pre-release
+### 🐛 Bug Fixes
 
-- Segments that are set together now go out together, instead of one after another (lights whose segments go through Govee's cloud, and the H6079)
-- H6054: the brightness slider should work again. The previous fix was wrong for some of these lamps
-- H6117: brightness no longer shows as more than 100%
+- Show the light zones as on when the fixture is on
 
-Not tried on these lamps yet. Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+A zone with no commanded state published nothing at all, so the switch sat at
+whatever hass happened to hold and turning the light on could not correct it.
+A zone with no record of its own now follows the fixture, and the derived state
+reads light_on rather than the device power, so the zones agree with the light
+entity.
 
-## Eighty-second pre-release
+## [2026.08.29.5] - 2026-08-29 01:29
 
-- H6079 Floor Lamp Pro with LAN Control on: segments go over the LAN and react at once, with nothing to set
-- H6079: a segment set over the LAN no longer goes back to its old colour for a few seconds in Home Assistant, and On lights a dark one (not tried on the lamp yet)
+### 🐛 Bug Fixes
 
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+- Persist the commanded light zone states across restarts
 
-## Eighty-first pre-release
+The commanded toggle states only lived in memory, so restarting the service
+lost them and left the zone switches out of sync until each one was tapped
+again. They are now written through to the cache.
 
-- H619A and H619C on the LAN: no more flash at the old brightness when the strip is switched on with a brightness or a fade
+## [2026.08.29.4] - 2026-08-29 01:25
 
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+### 🐛 Bug Fixes
 
-## Eightieth pre-release
+- Clear the light zone switches when the light power goes off
 
-- Security updates to nine of the libraries inside
-- The cache file, with your saved sign-in, is read by a maintained library. The file stays as it is; if you are asked to sign in again after this update, please tell us
+Turning the light off cuts both zones without reporting it, so the switches
+went on claiming to be on. The published state is now the light power AND the
+last command sent.
 
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+## [2026.08.29.3] - 2026-08-29 01:11
 
-## Seventy-ninth pre-release
+### 🐛 Bug Fixes
 
-- H619A and H619C: the strip no longer shows as off while an effect plays
-- H619A, H619C and H61C3 on the LAN: a dim scene started from off no longer flashes at the old brightness first (not tried on an H61C3)
+- Let hass toggle the light zone switches on
 
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+Govee reports no state for these toggles, so they sat at unknown, and the hass
+frontend answered every tap with turn_off. They now run optimistically.
 
-## Seventy-eighth pre-release
+## [2026.08.29.2] - 2026-08-29 00:27
 
-- New setting `extra_scene_models`, empty by default: offer the scenes of another model, such as `H608B`, on your other lights. Only for lights on the LAN
+### 🐛 Bug Fixes
 
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+- Address code review findings on the fan entity
 
-## Seventy-seventh pre-release
+## [2026.08.29.1] - 2026-08-28 23:43
 
-- H6079 Floor Lamp Pro: a segment command that Govee accepted but the lamp missed is sent once more (needs the account sign-in; not tried on the lamp)
-- H6079: the brightness of a segment no longer jumps back for a few seconds after it is set
+First release of the MatrixJson fork.
 
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+### 🚀 Features
 
-## Seventy-sixth pre-release
+- Expose Govee fans as Home Assistant fan entities
 
-- H6054: brightness is sent on the lamp's own scale, so 100% no longer reads back as 35% (not tried on an H6054)
-- H60B0: scenes sent over the LAN start the ripple light moving
-- H6079 Floor Lamp Pro: segments show as off while their part of the lamp (base or pillar) is off, and turning a segment on wakes the lamp or that part
+Devices reporting a fanToggle capability now get a real fan entity with speed
+and direction, alongside the switches they had before.
 
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+### 🐛 Bug Fixes
 
-## Seventy-fifth pre-release
+- Recover from a stale undoc API login instead of aborting
+- Parse new supportEnc and V2 wifi fields from the undoc API
 
-- H6079 Floor Lamp Pro: a segment switched off no longer shows as on again for a few seconds, the lamp has 14 segments instead of 16, and its segments show as off while the lamp is off
+### ⚙️ Miscellaneous
 
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Seventy-fourth pre-release
-
-- H6079 Floor Lamp Pro: segment lights read the lamp's own report, Off on a segment sends black and On on a black segment sets white
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Seventy-third pre-release
-
-- H7145 humidifier: a Tank Empty sensor from the humidifier's own status report, which is asked for once a minute over the account's cloud connection
-- FAQ: what worked for H60A1 lamps that left a network without internet
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Seventy-second pre-release
-
-- H6079 Floor Lamp Pro: the base and pillar switches follow the lamp's own status report, so they no longer stay unknown
-- FAQ: H60A1 lamps may leave a Wi-Fi network that is blocked from the internet
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Seventy-first pre-release
-
-- H16B0: the 17 experimental segment lights are numbered down the lamp, so the bar's segments 1 to 8 now count from its top
-- New guide, docs/PROBING.md, for finding which packets a lamp understands
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Seventieth pre-release
-
-- New setting LAN Scenes Only: library scenes never go through the cloud to a light on the LAN; Sunrise (scene code 0) now goes over the LAN with it or Prefer LAN Scenes
-- A message on gv2mqtt/<id>/scene-applied tells whether a scene arrived over the LAN or was accepted by Govee
-- A device that drops the AWS IoT connection when asked for its status is left alone for six hours, and the others are asked again
-- H60B0: Ripple Flow Rate number; H16B0: 17 experimental segment lights and the experimental Vibrant effect
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Sixty-ninth pre-release
-
-- A device that goes silent has its Status republished once, so it reads Missing instead of keeping its last value
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Sixty-eighth pre-release
-
-- Screen Sync select for the H6099 TV backlight (Movie or Game, Part or All); a test, untried on a lamp
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Sixty-seventh pre-release
-
-- Segments given the same colour go through Govee's cloud in one request, not one each, so a whole light comes on together
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Sixty-sixth pre-release
-
-- New setting Segments Over the LAN (a test, off by default): a listed model's segment colours go over the LAN, not through Govee's cloud
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Sixty-fifth pre-release
-
-- New setting Prefer LAN Scenes (off by default): scenes go over the LAN first, even with an API key
-- A failed Platform API poll waits five minutes before the next, not 30 seconds
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Sixty-fourth pre-release
-
-- Gradient switch for the H16B0, over the LAN
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Sixty-third pre-release
-
-- H60B0 part lights show which light the lamp switches off when a third is switched on
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Sixty-second pre-release
-
-- H60B0 part lights follow a white for the whole lamp; FAQ notes on the H60B0 and H16B0 parts
-- Shared code for the segment frames and the Govee whites (no change to what lamps receive)
-- Scenes of a model without its own rule are framed by the scene's type when it is the type six
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Sixty-first pre-release
-
-- H6052: control it over the Platform API when it has no LAN, instead of AWS IoT, which it ignores
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Sixtieth pre-release
-
-- A fade carries on when a lamp is slow to confirm a step
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Fifty-ninth pre-release
-
-- Experimental part lights for the H16B0, H60B0 and H7025 (disabled until you enable them)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Fifty-eighth pre-release
-
-- Lights have an Effect Speed control (not yet tried on a lamp)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Fifty-seventh pre-release
-
-- Leak sensors (H5059) have a Moisture sensor showing wet or dry (untried)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Fifty-sixth pre-release
-
-- Turning a group off in Home Assistant turns it off (it only dimmed)
-- Home Assistant remembers a group's colour, white temperature, brightness and effect
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Fifty-fifth pre-release
-
-- Groups have white temperature
-- Gateways no longer appear as empty devices
-- The H5059 leak sensor's event is named Leak
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Fifty-fourth pre-release
-
-- A new effect shows in Home Assistant at once
-- On and off are sent again when a lamp on the LAN misses them
-- Brightness fades take as long as asked
-- H16B0 effects and plain H60B0 scenes work over the LAN
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Fifty-third pre-release
-
-- The web page has a white temperature slider
-- The web page's effect menu now has None, as Home Assistant's list does
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Fifty-second pre-release
-
-- A light's effect list now starts with None, which ends the effect and goes back to a single colour
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Fifty-first pre-release
-
-- DreamView groups have all their effects again (since the forty-third pre-release a group offered only its first one)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Fiftieth pre-release
-
-- An incomplete status message from Govee's cloud no longer brings back an old power or colour reading (needs a Govee account login to apply)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Forty-ninth pre-release
-
-- H2800: a Music Sensitivity you set is no longer replaced by an older one every ten minutes, and a music effect no longer reappears on a light that is off
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Forty-eighth pre-release
-
-- H6054: colour and colour temperature now go over Govee's account connection, where they should apply (needs a Govee account login; not tried on an H6054)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Forty-seventh pre-release
-
-- The H7180 rice cooker has read-only Program and Set Temperature sensors (needs a Govee account login; not tried by us)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Forty-sixth pre-release
-
-- Tap-to-Run shortcuts now run their DreamView steps (needs a Govee account login and API key)
-- The H605C TV backlight gets a Video Mode switch (needs a Govee account login; switching off is untried on this model)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Forty-fifth pre-release
-
-For the H2800 over the local network, each tried by its author on one lamp:
-
-- Music Sensitivity shows the lamp's own value, also after a restart
-- A music style starts again after a desk light change, as scenes do
-- A desk colour temperature set in the Govee app shows in Home Assistant
-- The Gradient Toggle no longer reads unknown when the bridge starts during a scene or music
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Forty-fourth pre-release
-
-- Music effects no longer fail on lights that require a colour, such as the H2800
-- The music style picked in the Govee app is now shown in Home Assistant (needs a Govee account login)
-- H2800: music styles switch over the local network, and the Music Sensitivity slider takes effect at once (tried by its author on one lamp)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Forty-third pre-release
-
-- Duplicate scene names such as "Aurora" (the same as "Aurora-A") are no longer in the effect list. If your Allowed Effects setting names one, use the variant's name
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Forty-second pre-release
-
-- H2800: scenes are sent over the local network first, with the cloud as the fallback (tried by its author on one lamp)
-- Scene variants such as "Aurora-A" are found over the local network on every light
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Forty-first pre-release
-
-- H2800: a scene starts again about a second after a desk light change (tried by its author on one lamp)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Fortieth pre-release
-
-- H2800: Ambient, Wall and Desk lights, over the local network (tried by its author on one lamp). Existing switches and segment lights keep their IDs; new installations start with them disabled
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Thirty-ninth pre-release
-
-- Groups made in the Govee app can be switched off again from their light and the web page (not tried on a real group)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Thirty-eighth pre-release
-
-- H6054: the Video Mode switch returns the light bars to camera tracking (tried by its author on one lamp)
-- H2800: the lamp's per-segment colours are read (groundwork, nothing new to see yet)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Thirty-seventh pre-release
-
-- H2800: power-off memory, ambient brightness preference, One-Tap Adjust, button indicator and motion sensor settings in Home Assistant (tried by its author on one lamp)
-- A reply to a settings query no longer refreshes a light's cached state
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Thirty-sixth pre-release
-
-- Tap-to-Run shortcuts send a fresh message ID each time, so Govee no longer ignores a replayed one (not tried with real shortcuts)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Thirty-fifth pre-release
-
-- Sync boxes such as the H6604 get an HDMI Input dropdown (not tried on a real box)
-- The H7171 kettle's cloud status is read again
-- H6054: the right brightness is shown
-- H7073: colour control (not tried on a real lamp)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Thirty-fourth pre-release
-
-- The Status sensor no longer fills Home Assistant's database with attributes that change every poll
-- H1270: the main and halo switches no longer flip back after a command
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Thirty-third pre-release
-
-- The tile beside a device's name on the web page switches it on and off
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Thirty-second pre-release
-
-- The web page says "Bluetooth only" for such devices and hides controls that cannot work
-- The web page says Govee reports no status for groups
-- The web page tile shows a colour temperature when there is one
-- The problem report and startup log describe Bluetooth-only devices as the bridge sees them
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Thirty-first pre-release
-
-- Groups whose scene list Govee answers with an empty message are no longer left out of Home Assistant
-- A scene list that cannot be fetched costs a device only its Mode/Scene dropdown
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Thirtieth pre-release
-
-- H2800: scenes sent over the local network now look right
-- H2800: "Sunrise" picked in the Govee app now shows its name
-- Translated option names are matched by Govee's own key
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Twenty-ninth pre-release
-
-- Enter the Govee verification code on the web page, with no restart; the Govee
-  2FA Code setting is removed
-- A scene picked in the Govee app now shows in Home Assistant (needs your Govee
-  account login)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Twenty-eighth pre-release
-
-- H607C, H60B0, H60B2: a color sent while the lamp is off is no longer lost
-- H6104: removed the color trials, which the strip ignored
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Twenty-seventh pre-release
-
-- Second trial for H6104 colour, sent in the strip's own command format
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Twenty-sixth pre-release
-
-- Trial: H1250 main light and ring switches are sent over AWS IoT, as the lamp
-  ignores them from the Platform API
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Twenty-fifth pre-release
-
-- Govee H2800 monitor light bar: local control, segments, and zone and gradient
-  switches, by wi1k1n
-- The H6104 colour trial did not work: the strip ignores it
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Twenty-fourth pre-release
-
-- Trial: H6104 colour and colour temperature are sent over AWS IoT, as the
-  strip ignores them from the Platform API
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Twenty-third pre-release
-
-- A lamp added to your Govee account while the bridge runs gets its name and
-  features without a restart
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Twenty-second pre-release
-
-- H6104 brightness is also shown correctly after a change from Alexa or the
-  Govee app
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Twenty-first pre-release
-
-- H6104 brightness is read correctly, so the light no longer looks stuck at
-  full
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Twentieth pre-release
-
-- H706A/B/C outdoor lights: local control per group, and per-light color and
-  white over MQTT (the number of segment lights can change)
-- The power switch of a cloud-only device no longer flips back
-- New setting: show a LAN device that stops answering as unavailable
-- H60A6 white range is 2700 K to 6500 K
-- The add-on says what to do when it cannot find the MQTT broker
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Nineteenth pre-release
-
-- Picking a color on the web page works when opened through Home Assistant
-- Effect names holding "#", "?" or "/" are sent whole
-- The page no longer stays on the previous version after an update
-  (this once, reload with Ctrl+F5 if it looks the same)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Eighteenth pre-release
-
-- The web page has a brightness slider and an effect picker
-- Its controls no longer jump back before the bridge reports the change
-- Home Assistant hears at once about an effect chosen on that page
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Seventeenth pre-release
-
-- The web page shows an icon, on or off, brightness and effect for each device
-- Status badges on that page are now plain words
-- Its power switches keep following the device after being clicked
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Sixteenth pre-release
-
-- set-music-palette works on the H7025, H61E5 and H8057 (Paulo Silveira)
-- The H61E5 gets its 12 segments instead of the 15 Govee reports. Delete the
-  spare segment entities in Home Assistant
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Fifteenth pre-release
-
-- New setting segment_counts, such as H612D=20, for lights shown with the wrong
-  number of segments
-- While AWS IoT is disconnected, commands use the Platform API where possible
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Fourteenth pre-release
-
-Fixes adapted from other forks:
-
-- LAN brightness and colour temperature commands no longer wait five seconds for
-  a rounded reply (kk-sonata)
-- AWS IoT: an unreadable entry or a Home Assistant broker restart no longer
-  loses a status or the connection (phischl)
-- A sign-in that Govee refuses is discarded (Jason Willett)
-- A snapshot no longer replaces a scene of the same name (bsaverino)
-- H6004, H6008, H6009 and H612B can use AWS IoT (BrianCompau)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Thirteenth pre-release
-
-- Music colour palettes on the H60B2: Bloom, Rhythm and Stippling (by Paulo
-  Silveira)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Twelfth pre-release
-
-- H607C and H60B0: fixed effects playing something other than the one chosen,
-  when no Govee API key is set (by Paulo Silveira)
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Eleventh pre-release
-
-- The web page matches your Home Assistant theme
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Tenth pre-release
-
-- The web page has a Theme picker: follow system, light or dark
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Ninth pre-release
-
-- Purge Caches no longer signs you out of your Govee account, so two-step
-  verification does not ask for a new code (by Paulo Silveira)
-- Settings for H6020, H607C, H60B2, H7025, H8057 and H60B0. Their white range
-  is now narrower: check automations that set colour temperature
-- Known problem: on an H607C an effect may not match the one chosen
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Eighth pre-release
-
-- A light that is slow to answer at startup is now added to Home Assistant when
-  it is found, instead of staying unavailable
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Seventh pre-release
-
-- Open web UI shows the web page inside Home Assistant, with an optional
-  sidebar entry. Not yet tried on a real Home Assistant; port 8056 still works
-- New setting ignore_devices, so that deleted devices stay deleted
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Sixth pre-release
-
-None of this has been tried on the hardware it is for.
-
-- Number sliders Home Assistant rejected are fixed
-- New setting no_iot_control, for older lights that ignore commands
-- Auto Stop switch for heaters
-- H61C3 is switched on when given a brightness, colour or effect
-- Models H600A, H61E6 and H713C added; H604A now uses AWS IoT
-- Battery sensor for devices that report a level (needs the Govee account)
-- New settings sensor_poll_interval, mqtt_tls and mqtt_ca
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## Fifth pre-release
-
-- Version numbers are now date and time, so that Home Assistant offers updates
-  made on the same day. Otherwise the same as the fourth
-
-## Fourth pre-release
-
-- Needs Home Assistant 2025.2 or newer
-- Entities come back after a Home Assistant restart when Home Assistant
-  announces itself on `hass/status`
-- Light colour temperature limits are exact: 9000 K no longer shows as 9009 K
-- 35 more light models, 12 of them limited to 2700-6500 K
-- "Report a problem" on the web page
-- Status polling pauses when Govee reports too many requests
-- One unreadable Tap-to-Run entry no longer hides the others
-
-## Third pre-release
-
-- Short light transitions (under 2 seconds) apply at once instead of delaying
-  the change by a second
-
-## Second pre-release
-
-- Fix crashes when the cache cannot be opened or Govee sends a malformed device
-- Start during a Govee outage using the device list from the last start
-- Toggle switches show the state you last set instead of unknown
-- Add H6006, H600D, H601B, H6039 and H616D
-- New settings: hass_discovery_prefix, offline_unavailable, disable_platform_mqtt
-- Light transitions (LAN), device events, H6061 and H6066 local segments
-- H5086 energy monitoring, H717x kettle sensors, H1270 main and halo lights,
-  H6098 video mode
-- None of this has been tested on real hardware
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-## First pre-release of Govee to MQTT (Revived)
-
-- Turn on the Watchdog switch: the bridge now exits when it cannot recover
-- Fix Tap-to-Run, two startup failures, lost effects, and repeated logins
-- Fix entities stuck unavailable, MQTT and cloud connections that never recover
-- Fix scenes on H6022, dark lights at some color temperatures, air quality monitors
-- Some lights now offer a narrower color temperature range
-- Add http_addr and http_port options
-- Add 2FA login, fan entities, scene controls and music modes from govee2mqtt-extended
-- New add-on name and slug. Stop the old add-on before starting this one
-- Some sensors now report 6 instead of {"value": 6}
-
-Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
-
-# Upstream changelog
-
+- Point packaging at the MatrixJson fork
+- Remove the cosign block so the add-on can build
+- Pin the add-on version instead of deriving it in CI
+- Fix all clippy warnings across the codebase
 
 ## [2026.03.25-ab9deb66] - 2026-03-25 07:36
 
