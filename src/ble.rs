@@ -664,10 +664,11 @@ impl PacketManager {
         // captured from an H2800. Page 1 holds positions 0-3, page 5 holds 16-19.
         // The H6079 sends the same pages, four of them for its 14 segments, with
         // `64 00 00 00` for a segment that is off
-        // (fleshinachair/govee2mqtt-revived#70).
+        // (fleshinachair/govee2mqtt-revived#70), and the H7026 eight for its 30
+        // bulbs (lasswellt/govee-homeassistant#208).
         // The bridge never sends this frame, so there is no encoder.
         all_codecs.push(PacketCodec::new(
-            &["H2800", "H6079"],
+            &["H2800", "H6079", "H7026"],
             |_: &NotifySegmentColors| -> anyhow::Result<Vec<u8>> {
                 anyhow::bail!("NotifySegmentColors::encode is not implemented")
             },
@@ -681,7 +682,7 @@ impl PacketManager {
                 if calculate_checksum(body) != *checksum {
                     anyhow::bail!("bad checksum for NotifySegmentColors");
                 }
-                let [0xaa, 0xa5, page @ 1..=5, colors @ ..] = body else {
+                let [0xaa, 0xa5, page @ 1..=8, colors @ ..] = body else {
                     anyhow::bail!("unexpected bytes for NotifySegmentColors");
                 };
                 let mut segments = [SegmentColor::default(); 4];
@@ -1935,6 +1936,20 @@ pub struct SegmentColor {
     pub b: u8,
 }
 
+impl SegmentColor {
+    /// The colour made darker by the brightness, for a segment that can be given
+    /// a colour alone. Only a brightness of zero makes it black.
+    pub fn dimmed(self) -> (u8, u8, u8) {
+        let percent = u32::from(self.brightness.min(100));
+        let dim = |channel: u8| {
+            let dimmed = (u32::from(channel) * percent + 50) / 100;
+            let least = u32::from(channel > 0 && percent > 0);
+            u8::try_from(dimmed.max(least)).unwrap_or(channel)
+        };
+        (dim(self.r), dim(self.g), dim(self.b))
+    }
+}
+
 /// One page of per-segment colours (`aa a5 <page> <4 x (brightness r g b)>`).
 /// The H2800 reports 17 positions in five pages of four; unused slots read
 /// as zero.
@@ -2529,6 +2544,30 @@ pub fn encode_segment_brightness(
     Ok(Base64HexBytes::with_bytes(
         segment_frames::brightness_frame(u16::from_le_bytes([mask_lo, mask_hi]).into(), brightness),
     ))
+}
+
+/// The most segments that the 4-byte mask of [`encode_wide_segment_rgb`] names
+pub const WIDE_MASK_SEGMENTS: u32 = 32;
+
+/// A colour for any of the first 32 segments, 0-based. For segments that only
+/// this frame can name one by one, see `Quirk::wide_segments_from`.
+pub fn encode_wide_segment_rgb(
+    segments: &[u32],
+    (r, g, b): (u8, u8, u8),
+) -> anyhow::Result<Base64HexBytes> {
+    anyhow::ensure!(!segments.is_empty(), "at least one segment is required");
+    let mut mask = 0u32;
+    for &segment in segments {
+        anyhow::ensure!(
+            segment < WIDE_MASK_SEGMENTS,
+            "segment index {segment} out of range 0..{WIDE_MASK_SEGMENTS}"
+        );
+        mask |= 1 << segment;
+    }
+    Ok(Base64HexBytes::with_bytes(segment_frames::colour_frame(
+        mask,
+        [r, g, b],
+    )))
 }
 
 /// Largest group count the 3-byte group mask of the H706 family can address.

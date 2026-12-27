@@ -26,7 +26,7 @@ use crate::service::toggle_requests::ToggleRequests;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
@@ -422,6 +422,9 @@ pub struct Device {
     /// Last known colour of each zone light position (`aa a5` reports, or what
     /// the bridge itself last set)
     segment_colors: [Option<SegmentColor>; ZONE_LIGHT_POSITIONS],
+    /// The colours of the segments that take no brightness of their own, before
+    /// they were dimmed, and when the bridge set them. See `needs_wide_mask`.
+    wide_segments: BTreeMap<u32, (SegmentColor, Option<Instant>)>,
     /// Segment commands sent through Govee's cloud that the lamp's own report
     /// has not confirmed yet, see `take_missed_segments`
     sent_segments: SentSegments,
@@ -1165,6 +1168,9 @@ impl Device {
             {
                 *slot = Some(color);
             }
+            if self.needs_wide_mask(position) {
+                self.note_reported_wide_segment(position, color, Instant::now());
+            }
         }
         // Only a zone this page reports: another page leaves an older colour
         // in place, which must not undo a kelvin the bridge has set since
@@ -1259,6 +1265,49 @@ impl Device {
             self.assume_sent_segments(&[*segment], *setting);
         }
         (!missed.settings.is_empty()).then_some(missed)
+    }
+
+    /// Whether the Platform API cannot set this segment alone: it changes the
+    /// whole light, or does nothing. Such a segment is given a colour with a
+    /// frame that has room for 32 of them, and its brightness by dimming the
+    /// colour, as the frame for a brightness has not been tried on it.
+    pub fn needs_wide_mask(&self, segment: u32) -> bool {
+        resolve_quirk(&self.sku)
+            .and_then(|quirk| quirk.wide_segments_from)
+            .is_some_and(|first| segment >= first)
+    }
+
+    /// The colour of such a segment, before it was dimmed. `None` until it was
+    /// set or reported.
+    pub fn wide_segment(&self, segment: u32) -> Option<SegmentColor> {
+        self.wide_segments.get(&segment).map(|(color, _)| *color)
+    }
+
+    pub fn note_sent_wide_segment(&mut self, segment: u32, color: SegmentColor, now: Instant) {
+        self.wide_segments.insert(segment, (color, Some(now)));
+    }
+
+    /// The light reports the dimmed colour, which must not be dimmed again, and
+    /// for a moment perhaps the one from before the last command
+    fn note_reported_wide_segment(&mut self, segment: u32, reported: SegmentColor, now: Instant) {
+        if let Some((color, sent)) = self.wide_segments.get(&segment) {
+            let is_ours = color.dimmed() == (reported.r, reported.g, reported.b);
+            let is_early =
+                sent.is_some_and(|at| now.saturating_duration_since(at) < SCENE_COMMAND_SETTLE);
+            if is_ours || is_early {
+                return;
+            }
+        }
+        let color = SegmentColor {
+            brightness: 100,
+            ..reported
+        };
+        self.wide_segments.insert(segment, (color, None));
+    }
+
+    /// The whole light was given something else to show
+    pub fn forget_wide_segments(&mut self) {
+        self.wide_segments.clear();
     }
 
     /// Records what a segment request set, for a lamp whose segments are shown

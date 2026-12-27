@@ -168,6 +168,10 @@ pub struct Quirk {
     /// that count is known to be wrong. The `segment_counts` setting still
     /// wins over it.
     pub segment_count_override: Option<u32>,
+    /// From this segment on, counted from 0, the Platform API changes the
+    /// whole light instead of the segment. These go out as the app's own frame,
+    /// see `Device::needs_wide_mask`.
+    pub wide_segments_from: Option<u32>,
     pub device_type: DeviceType,
     pub platform_temperature_sensor_units: Option<TemperatureUnits>,
     pub platform_humidity_sensor_units: Option<HumidityUnits>,
@@ -232,6 +236,7 @@ impl Quirk {
             local_segment_protocol: None,
             default_segment_count: None,
             segment_count_override: None,
+            wide_segments_from: None,
             device_type,
             platform_temperature_sensor_units: None,
             platform_humidity_sensor_units: None,
@@ -328,6 +333,11 @@ impl Quirk {
 
     pub fn with_segment_count_override(mut self, segment_count: u32) -> Self {
         self.segment_count_override = Some(segment_count);
+        self
+    }
+
+    pub fn with_wide_segments_from(mut self, segment: u32) -> Self {
+        self.wide_segments_from = Some(segment);
         self
     }
 
@@ -782,7 +792,11 @@ fn quirk_table() -> Vec<Quirk> {
         Quirk::lan_api_capable_light("H61F2", STRIP).with_color_temp_range(2700, 6500),
         Quirk::lan_api_capable_light("H61F5", STRIP).with_color_temp_range(2700, 6500),
         Quirk::lan_api_capable_light("H6811", STRING),
-        Quirk::lan_api_capable_light("H7026", BULB),
+        // wez/govee2mqtt#733: a string of 30 bulbs. Through the Platform API,
+        // bulb 17 and up colour the whole string. Its owner in
+        // lasswellt/govee-homeassistant#208 reached bulbs 2, 15, 17 and 30 one
+        // by one with the app's frame through the account.
+        Quirk::lan_api_capable_light("H7026", BULB).with_wide_segments_from(16),
         Quirk::lan_api_capable_light("H7037", STRING),
         Quirk::lan_api_capable_light("H7039", STRING),
         Quirk::lan_api_capable_light("H7053", OUTDOOR_LAMP),

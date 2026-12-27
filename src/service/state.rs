@@ -22,7 +22,8 @@ use crate::service::iot::IotClient;
 use crate::service::iot_drops::{IotDrops, SUSPENDED_FOR};
 use crate::service::poll_backoff::PollBackoff;
 use crate::service::segment_batch::{
-    plan_requests, requests_for, Rgb, SegmentRequest, SegmentSetting, SegmentWish,
+    as_dimmed_colours, plan_requests, requests_for, Rgb, SegmentRequest, SegmentSetting,
+    SegmentWish,
 };
 use crate::service::segment_resend::MissedSegments;
 use crate::temperature::{TemperatureScale, TemperatureValue};
@@ -1258,6 +1259,7 @@ impl State {
         device: &Device,
         kelvin: u32,
     ) -> anyhow::Result<()> {
+        self.forget_wide_segments(device).await;
         if let Some(lan_dev) = &device.lan_device {
             log::info!("Using LAN API to set {device} color temperature");
             lan_dev.send_color_temperature_kelvin(kelvin).await?;
@@ -1539,6 +1541,34 @@ impl State {
         }
 
         anyhow::bail!("Unable to {label} for {device}: no LAN or IoT path available");
+    }
+
+    /// The other way round, for frames that were tried through the account and
+    /// not over the LAN
+    async fn send_pt_real_account_or_lan(
+        self: &Arc<Self>,
+        device: &Device,
+        commands: Vec<String>,
+        label: &str,
+    ) -> anyhow::Result<()> {
+        if device.iot_control_allowed() {
+            if let Some((iot, entry)) = self.iot_device(device).await {
+                log::info!("Using IoT API to {label} for {device}");
+                iot.send_real(entry, commands).await?;
+                return Ok(());
+            }
+        }
+
+        if let Some(lan_dev) = &device.lan_device {
+            log::info!("Using LAN API to {label} for {device}");
+            lan_dev.send_real(commands).await?;
+            return Ok(());
+        }
+
+        anyhow::bail!(
+            "Unable to {label} for {device}: it needs the Govee account signed in and \
+             connected, or LAN control"
+        );
     }
 
     pub async fn device_set_power_memory(
@@ -2033,6 +2063,7 @@ impl State {
         {
             return Ok(());
         }
+        self.forget_wide_segments(device).await;
 
         if let Some(lan_dev) = &device.lan_device {
             let color = crate::lan_api::DeviceColor { r, g, b };
@@ -2085,6 +2116,14 @@ impl State {
         g: u8,
         b: u8,
     ) -> anyhow::Result<()> {
+        if device.needs_wide_mask(segment) {
+            let wish = SegmentWish {
+                segment,
+                rgb: Some((r, g, b)),
+                brightness: None,
+            };
+            return self.send_wide_segments(device, &[wish]).await;
+        }
         if let Some(lan_dev) = &device.lan_device {
             match device.local_segment_protocol() {
                 Some(protocol)
@@ -2127,6 +2166,14 @@ impl State {
         segment: u32,
         percent: u8,
     ) -> anyhow::Result<()> {
+        if device.needs_wide_mask(segment) {
+            let wish = SegmentWish {
+                segment,
+                rgb: None,
+                brightness: Some(percent),
+            };
+            return self.send_wide_segments(device, &[wish]).await;
+        }
         if let Some(lan_dev) = &device.lan_device {
             match device.local_segment_protocol() {
                 Some(protocol)
@@ -2297,15 +2344,83 @@ impl State {
         let device = self
             .resolve_device_for_control_without_poll(device_id)
             .await?;
+        let (wide, wishes): (Vec<SegmentWish>, Vec<SegmentWish>) = wishes
+            .iter()
+            .copied()
+            .partition(|wish| device.needs_wide_mask(wish.segment));
+        if !wide.is_empty() {
+            if let Err(err) = self.send_wide_segments(&device, &wide).await {
+                log::error!("While setting segments of {device}: {err:#}");
+            }
+        }
+        if wishes.is_empty() {
+            return Ok(());
+        }
         let client = self.get_platform_client().await;
         let segments: Vec<u32> = wishes.iter().map(|wish| wish.segment).collect();
         let route = SegmentRoute::choose(&device, client.as_ref(), &segments, false)
             .ok_or_else(|| anyhow::anyhow!("Unable to control the segments of {device}"))?;
 
         let (colour_limit, brightness_limit) = route.limits();
-        let requests = plan_requests(wishes, colour_limit, brightness_limit);
+        let requests = plan_requests(&wishes, colour_limit, brightness_limit);
         self.send_segment_requests(&device, route, &requests, true)
             .await;
+        Ok(())
+    }
+
+    /// Before a command for the whole light, which changes them too
+    async fn forget_wide_segments(&self, device: &Device) {
+        if device.needs_wide_mask(u32::MAX) {
+            self.device_mut(&device.sku, &device.id)
+                .await
+                .forget_wide_segments();
+        }
+    }
+
+    /// Sets segments that the Platform API cannot set one by one, see
+    /// `Device::needs_wide_mask`. Never through the Platform API: that would
+    /// change the whole light.
+    async fn send_wide_segments(
+        self: &Arc<Self>,
+        device: &Device,
+        wishes: &[SegmentWish],
+    ) -> anyhow::Result<()> {
+        // An earlier batch may have changed them since `device` was read
+        let current = self.device_by_id(&device.id).await;
+        let current = current.as_ref().unwrap_or(device);
+        let (colours, unknown) = as_dimmed_colours(wishes, |segment| current.wide_segment(segment));
+        if !unknown.is_empty() {
+            log::warn!(
+                "Segments {unknown:?} of {device} are dimmed by their colour, which is \
+                 not known yet. Choose a colour for them first"
+            );
+        }
+        let settings: Vec<(u32, SegmentSetting)> = colours
+            .iter()
+            .map(|(segment, color)| (*segment, SegmentSetting::Colour(color.dimmed())))
+            .collect();
+        for request in requests_for(&settings, usize::MAX, usize::MAX) {
+            let SegmentSetting::Colour(rgb) = request.setting() else {
+                continue;
+            };
+            let segments = request.segments();
+            let commands = crate::ble::encode_wide_segment_rgb(segments, rgb)?.base64();
+            self.send_pt_real_account_or_lan(
+                device,
+                commands,
+                &format!("set segments {segments:?} color"),
+            )
+            .await?;
+            let mut canonical = self.device_mut(&device.sku, &device.id).await;
+            let now = Instant::now();
+            for (segment, color) in &colours {
+                if segments.contains(segment) {
+                    canonical.note_sent_wide_segment(*segment, *color, now);
+                }
+            }
+            // A solid per-segment color ends any scene the bridge had applied
+            canonical.set_active_scene(None);
+        }
         Ok(())
     }
 
@@ -3169,6 +3284,7 @@ impl State {
         if scene == NO_EFFECT {
             return self.device_end_effect(device).await;
         }
+        self.forget_wide_segments(device).await;
         let path = self.send_scene(device, scene, music_color).await?;
         // A scene is not read back, so report it now rather than at the next
         // poll, which can be half a minute away
@@ -7193,6 +7309,129 @@ mod tests {
             assert_eq!(other.batches_segments(), is_batched, "{sku}");
             assert_eq!(route(&other, true, &[0], false), cloud, "{sku}");
         }
+    }
+
+    /// wez/govee2mqtt#733: bulb 17 and up of an H7026 are set one by one, and
+    /// never through the Platform API, which would colour the whole string
+    #[tokio::test]
+    async fn the_far_bulbs_of_an_h7026_are_set_one_by_one() {
+        const ID: &str = "AA:BB:CC:DD:EE:FF:70:26";
+        let (base_url, captured) = spawn_platform_control_mock().await;
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket");
+        crate::lan_api::set_test_cmd_port(ID, sock.local_addr().unwrap().port());
+        let state: StateHandle = Arc::new(State::new());
+        state
+            .set_platform_client(GoveeApiClient::new_for_test("test-key", base_url))
+            .await;
+        let segments = |instance: &str, field: &str| {
+            serde_json::json!({
+                "type": "devices.capabilities.segment_color_setting",
+                "instance": instance,
+                "parameters": {"dataType": "STRUCT", "fields": [
+                    {"fieldName": "segment", "dataType": "Array", "required": true,
+                     "size": {"min": 1, "max": 30}, "elementRange": {"min": 0, "max": 29},
+                     "elementType": "INTEGER"},
+                    {"fieldName": field, "dataType": "INTEGER", "required": true,
+                     "range": {"min": 0, "max": 16777215, "precision": 1}}
+                ]}
+            })
+        };
+        let info: HttpDeviceInfo = serde_json::from_value(serde_json::json!({
+            "sku": "H7026",
+            "device": ID,
+            "deviceName": "String",
+            "type": "devices.types.light",
+            "capabilities": [
+                segments("segmentedColorRgb", "rgb"),
+                segments("segmentedBrightness", "brightness"),
+            ],
+        }))
+        .unwrap();
+        {
+            let mut string = state.device_mut("H7026", ID).await;
+            string.set_http_device_info(info);
+            assert_eq!(string.supports_segmented_rgb(), Some(0..30));
+            assert!(string.batches_segments() && string.needs_wide_mask(16));
+            string.set_lan_device(LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: ID.to_string(),
+                sku: "H7026".to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+        }
+        let wish = |segment, rgb, brightness| SegmentWish {
+            segment,
+            rgb,
+            brightness,
+        };
+        let frame = |segments: &[u32], rgb| {
+            crate::ble::encode_wide_segment_rgb(segments, rgb)
+                .unwrap()
+                .base64()
+        };
+
+        // Bulb 16 the way it always was, and 17 and 30 in one frame
+        let red = Some((255, 0, 0));
+        state
+            .send_segment_wishes(ID, &[15, 16, 29].map(|segment| wish(segment, red, None)))
+            .await
+            .unwrap();
+        assert_eq!(recv_lan_pt_real(&sock).await, frame(&[16, 29], (255, 0, 0)));
+        let sent = captured.lock().await.clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].pointer("/payload/capability/value/segment"),
+            Some(&serde_json::json!([15]))
+        );
+
+        // Dimmed by its colour, and one without a known colour is left alone
+        state
+            .send_segment_wishes(ID, &[wish(16, None, Some(20)), wish(17, None, Some(20))])
+            .await
+            .unwrap();
+        assert_eq!(recv_lan_pt_real(&sock).await, frame(&[16], (51, 0, 0)));
+        assert_no_datagram(&sock).await;
+
+        // The string reports what it shows. Its own colour is not dimmed twice,
+        // and one chosen in the Govee app counts.
+        let shows = |r: u8, g: u8| crate::ble::NotifySegmentColors {
+            page: 5,
+            segments: [(r, 0), (0, g), (0, 0), (0, 0)].map(|(r, g)| crate::ble::SegmentColor {
+                brightness: 100,
+                r,
+                g,
+                b: 0,
+            }),
+        };
+        state
+            .device_mut("H7026", ID)
+            .await
+            .set_segment_colors(&shows(51, 200));
+        state
+            .send_segment_wishes(ID, &[wish(16, None, Some(100)), wish(17, None, Some(50))])
+            .await
+            .unwrap();
+        assert_eq!(recv_lan_pt_real(&sock).await, frame(&[16], (255, 0, 0)));
+        assert_eq!(recv_lan_pt_real(&sock).await, frame(&[17], (0, 100, 0)));
+
+        // The other way in, and nothing more went to Govee's cloud
+        let string = state.device_by_id(ID).await.unwrap();
+        state
+            .device_set_segment_rgb(&string, 20, 1, 2, 3)
+            .await
+            .unwrap();
+        assert_eq!(recv_lan_pt_real(&sock).await, frame(&[20], (1, 2, 3)));
+        assert_eq!(captured.lock().await.len(), 1);
+
+        // A colour for the whole string changes them too
+        state.forget_wide_segments(&string).await;
+        let string = state.device_by_id(ID).await.unwrap();
+        assert_eq!(string.wide_segment(16), None);
     }
 
     /// Without the Platform API, what the lamp missed is sent over the LAN

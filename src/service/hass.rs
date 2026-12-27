@@ -1769,7 +1769,8 @@ async fn mqtt_light_segment_command(
         }
         let rgb = device.segment_color_to_send(segment, wants_on, named_color);
         let sets_brightness = wants_on && command.brightness.is_some();
-        if (rgb.is_some() || sets_brightness) && device.batches_segments() {
+        let is_batched = device.batches_segments() || device.needs_wide_mask(segment);
+        if (rgb.is_some() || sets_brightness) && is_batched {
             log::info!("Command for {device} segment {segment}: {payload}");
             let wish = SegmentWish {
                 segment,
