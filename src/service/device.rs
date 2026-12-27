@@ -18,7 +18,8 @@ use crate::platform_api::{
 };
 use crate::service::command_check::{CommandChecks, Route, Setting};
 use crate::service::quirks::{
-    resolve_quirk, LocalSegmentProtocol, Quirk, ZoneLightSpec, BULB, DEFAULT_COLOR_TEMP_RANGE,
+    known_segment_count, resolve_quirk, LocalSegmentProtocol, Quirk, ZoneLightSpec, BULB,
+    DEFAULT_COLOR_TEMP_RANGE,
 };
 use crate::service::segment_batch::{SegmentRequest, SegmentSetting};
 use crate::service::segment_resend::{MissedSegments, SentSegments};
@@ -2834,10 +2835,7 @@ impl Device {
 
     /// What Govee reports, corrected for models where it is known to be wrong
     fn known_segments(&self) -> Option<std::ops::Range<u32>> {
-        let known = self
-            .resolve_quirk()
-            .and_then(|quirk| quirk.segment_count_override);
-        with_segment_count(self.reported_segments(), known)
+        with_segment_count(self.reported_segments(), known_segment_count(&self.sku))
     }
 
     /// The count given for this device. An entry naming the device itself
@@ -4812,6 +4810,11 @@ mod test {
         let mut other = Device::new("H9999", "AA:BB:CC:DD:EE:FF:42:2A");
         other.http_device_info = Some(info("H9999"));
         assert_eq!(other.known_segments(), Some(0..15));
+
+        // lasswellt/govee-homeassistant#160: only four of the 15 do something
+        let mut wall_light = Device::new("H7076", "AA:BB:CC:DD:EE:FF:42:2A");
+        wall_light.http_device_info = Some(info("H7076"));
+        assert_eq!(wall_light.known_segments(), Some(0..4));
 
         // A strip with no segment support gains none
         let bare = Device::new("H61E5", "AA:BB:CC:DD:EE:FF:42:2A");

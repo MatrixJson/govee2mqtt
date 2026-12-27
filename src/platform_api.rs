@@ -2953,6 +2953,33 @@ mod tolerant_parsing_test {
         assert_eq!(device.segments_per_request("colorRgb"), 1);
     }
 
+    /// An H7075 wall light lists 3 segments, and an index range of 15 that it
+    /// does not have
+    #[test]
+    fn the_size_counts_the_segments_and_not_the_index_range() {
+        let resp = response(json!([{
+            "sku": "H7075",
+            "device": "AA:BB:CC:DD:EE:FF:70:75",
+            "capabilities": [{
+                "type": "devices.capabilities.segment_color_setting",
+                "instance": "segmentedColorRgb",
+                "parameters": {
+                    "dataType": "STRUCT",
+                    "fields": [{
+                        "dataType": "Array",
+                        "elementRange": {"min": 0, "max": 14},
+                        "elementType": "INTEGER",
+                        "fieldName": "segment",
+                        "required": true,
+                        "size": {"min": 1, "max": 3}
+                    }]
+                }
+            }]
+        }]))
+        .unwrap();
+        assert_eq!(resp.data[0].supports_segmented_rgb(), Some(0..3));
+    }
+
     #[test]
     fn a_light_that_lists_no_size_gets_one_segment_per_request() {
         let resp = response(json!([{

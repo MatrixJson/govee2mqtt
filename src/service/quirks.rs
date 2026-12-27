@@ -827,6 +827,29 @@ pub fn resolve_quirk(sku: &str) -> Option<&'static Quirk> {
     QUIRKS.get(sku)
 }
 
+/// Segment counts for models that have no quirk, as a quirk would also change
+/// which way their commands go
+const SEGMENT_COUNTS: &[(&str, u32)] = &[
+    // An up/down wall light. An owner tried all 15 that Govee reports: the top,
+    // the bottom, part of the left side, the rest of both sides, and 11 that
+    // did nothing (lasswellt/govee-homeassistant#160)
+    ("H7076", 4),
+];
+
+/// The segments a model really has, where Govee is known to report another
+/// number
+pub fn known_segment_count(sku: &str) -> Option<u32> {
+    let listed = || {
+        SEGMENT_COUNTS
+            .iter()
+            .find(|(model, _)| *model == sku)
+            .map(|(_, count)| *count)
+    };
+    resolve_quirk(sku)
+        .and_then(|quirk| quirk.segment_count_override)
+        .or_else(listed)
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
