@@ -22,7 +22,7 @@ use crate::service::hass::{topic_safe_id, HassClient};
 use crate::service::iot::IotClient;
 use crate::service::iot_drops::{IotDrops, SUSPENDED_FOR};
 use crate::service::poll_backoff::PollBackoff;
-use crate::service::quirks::restarts_on_lan_power;
+use crate::service::quirks::{known_wide_segments_from, restarts_on_lan_power};
 use crate::service::segment_batch::{
     as_dimmed_colours, plan_requests, requests_for, Rgb, SegmentRequest, SegmentSetting,
     SegmentWish,
@@ -2152,12 +2152,12 @@ impl State {
         g: u8,
         b: u8,
     ) -> anyhow::Result<()> {
-        if device.needs_wide_mask(segment) {
-            let wish = SegmentWish {
-                segment,
-                rgb: Some((r, g, b)),
-                brightness: None,
-            };
+        let wish = SegmentWish {
+            segment,
+            rgb: Some((r, g, b)),
+            brightness: None,
+        };
+        if self.goes_wide(device, &wish).await {
             return self.send_wide_segments(device, &[wish]).await;
         }
         if let Some(lan_dev) = &device.lan_device {
@@ -2202,12 +2202,12 @@ impl State {
         segment: u32,
         percent: u8,
     ) -> anyhow::Result<()> {
-        if device.needs_wide_mask(segment) {
-            let wish = SegmentWish {
-                segment,
-                rgb: None,
-                brightness: Some(percent),
-            };
+        let wish = SegmentWish {
+            segment,
+            rgb: None,
+            brightness: Some(percent),
+        };
+        if self.goes_wide(device, &wish).await {
             return self.send_wide_segments(device, &[wish]).await;
         }
         if let Some(lan_dev) = &device.lan_device {
@@ -2380,10 +2380,16 @@ impl State {
         let device = self
             .resolve_device_for_control_without_poll(device_id)
             .await?;
-        let (wide, wishes): (Vec<SegmentWish>, Vec<SegmentWish>) = wishes
-            .iter()
-            .copied()
-            .partition(|wish| device.needs_wide_mask(wish.segment));
+        let mut wide = vec![];
+        let mut others = vec![];
+        for wish in wishes {
+            if self.goes_wide(&device, wish).await {
+                wide.push(*wish);
+            } else {
+                others.push(*wish);
+            }
+        }
+        let wishes = others;
         if !wide.is_empty() {
             if let Err(err) = self.send_wide_segments(&device, &wide).await {
                 log::error!("While setting segments of {device}: {err:#}");
@@ -2402,6 +2408,21 @@ impl State {
         self.send_segment_requests(&device, route, &requests, true)
             .await;
         Ok(())
+    }
+
+    /// Whether this is for `send_wide_segments`. A model that is only expected
+    /// to need that keeps the Platform API while the Govee account is not
+    /// connected, as such a light may ignore the frame over the LAN, and for a
+    /// segment to dim whose colour is not known.
+    async fn goes_wide(&self, device: &Device, wish: &SegmentWish) -> bool {
+        if !device.needs_wide_mask(wish.segment) {
+            return false;
+        }
+        if known_wide_segments_from(&device.sku).is_some() {
+            return true;
+        }
+        let has_colour = wish.rgb.is_some() || device.wide_segment(wish.segment).is_some();
+        has_colour && device.iot_control_allowed() && self.iot_device(device).await.is_some()
     }
 
     /// Before a command for the whole light, which changes them too
@@ -7736,6 +7757,97 @@ mod tests {
         state.forget_wide_segments(&string).await;
         let string = state.device_by_id(ID).await.unwrap();
         assert_eq!(string.wide_segment(16), None);
+    }
+
+    /// wez/govee2mqtt#473: a light that is only expected to need the app's
+    /// frame gets it while the Govee account is connected
+    #[tokio::test]
+    async fn far_segments_of_other_lights_go_through_the_account_if_there_is_one() {
+        const ID: &str = "H7:02:BF:AR:SE:G0:00:01";
+        let (base_url, captured) = spawn_platform_control_mock().await;
+        // Never dropped: destroying a mosquitto client hangs on Windows builds
+        let state: std::mem::ManuallyDrop<StateHandle> =
+            std::mem::ManuallyDrop::new(Arc::new(State::new()));
+        state
+            .set_platform_client(GoveeApiClient::new_for_test("test-key", base_url))
+            .await;
+        let segments = |instance: &str, field: &str| {
+            serde_json::json!({
+                "type": "devices.capabilities.segment_color_setting",
+                "instance": instance,
+                "parameters": {"dataType": "STRUCT", "fields": [
+                    {"fieldName": "segment", "dataType": "Array", "required": true,
+                     "size": {"min": 1, "max": 30}, "elementRange": {"min": 0, "max": 29},
+                     "elementType": "INTEGER"},
+                    {"fieldName": field, "dataType": "INTEGER", "required": true,
+                     "range": {"min": 0, "max": 16777215, "precision": 1}}
+                ]}
+            })
+        };
+        let info: HttpDeviceInfo = serde_json::from_value(serde_json::json!({
+            "sku": "H702B",
+            "device": ID,
+            "deviceName": "String",
+            "type": "devices.types.light",
+            "capabilities": [
+                segments("segmentedColorRgb", "rgb"),
+                segments("segmentedBrightness", "brightness"),
+            ],
+        }))
+        .unwrap();
+        {
+            let mut string = state.device_mut("H702B", ID).await;
+            string.set_http_device_info(info);
+            string.set_undoc_device_info(test_undoc_entry("H702B", ID), None);
+        }
+        let colour = SegmentWish {
+            segment: 20,
+            rgb: Some((255, 0, 0)),
+            brightness: None,
+        };
+        let dimmed = SegmentWish {
+            segment: 20,
+            rgb: None,
+            brightness: Some(20),
+        };
+
+        // No account: the way it always was
+        state.send_segment_wishes(ID, &[colour]).await.unwrap();
+        let sent = captured.lock().await.clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].pointer("/payload/capability/value/segment"),
+            Some(&serde_json::json!([20]))
+        );
+
+        let client = mosquitto_rs::Client::with_id("g2m-far-segments-test", true).unwrap();
+        let (iot, connected) = IotClient::for_test(client);
+        state.set_iot_client(iot).await;
+        let string = state.device_by_id(ID).await.unwrap();
+        assert!(state.goes_wide(&string, &colour).await);
+        let near = SegmentWish {
+            segment: 15,
+            ..colour
+        };
+        assert!(!state.goes_wide(&string, &near).await);
+
+        // There is no colour to dim yet
+        assert!(!state.goes_wide(&string, &dimmed).await);
+        let red = crate::ble::SegmentColor {
+            brightness: 100,
+            r: 255,
+            g: 0,
+            b: 0,
+        };
+        state
+            .device_mut("H702B", ID)
+            .await
+            .note_sent_wide_segment(20, red, Instant::now());
+        let string = state.device_by_id(ID).await.unwrap();
+        assert!(state.goes_wide(&string, &dimmed).await);
+
+        connected.store(false, Ordering::SeqCst);
+        assert!(!state.goes_wide(&string, &colour).await);
     }
 
     /// Without the Platform API, what the lamp missed is sent over the LAN

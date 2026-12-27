@@ -168,9 +168,7 @@ pub struct Quirk {
     /// that count is known to be wrong. The `segment_counts` setting still
     /// wins over it.
     pub segment_count_override: Option<u32>,
-    /// From this segment on, counted from 0, the Platform API changes the
-    /// whole light instead of the segment. These go out as the app's own frame,
-    /// see `Device::needs_wide_mask`.
+    /// See `known_wide_segments_from`
     pub wide_segments_from: Option<u32>,
     pub device_type: DeviceType,
     pub platform_temperature_sensor_units: Option<TemperatureUnits>,
@@ -835,6 +833,29 @@ const SEGMENT_COUNTS: &[(&str, u32)] = &[
     // did nothing (lasswellt/govee-homeassistant#160)
     ("H7076", 4),
 ];
+
+/// The same as `Quirk::wide_segments_from`, for models that have no quirk
+const WIDE_SEGMENTS_FROM: &[(&str, u32)] = &[
+    // Two strands of 15 bulbs. The Platform API accepts a colour for the second
+    // strand and does nothing. Its owner reached every bulb with the app's
+    // frame through the account (lasswellt/govee-homeassistant#310)
+    ("H7038", 15),
+];
+
+/// From this segment on, counted from 0, the Platform API is known not to set
+/// a segment of this model by itself: it changes the whole light, or nothing.
+/// These go out as the app's own frame, see `Device::needs_wide_mask`.
+pub fn known_wide_segments_from(sku: &str) -> Option<u32> {
+    let listed = || {
+        WIDE_SEGMENTS_FROM
+            .iter()
+            .find(|(model, _)| *model == sku)
+            .map(|(_, first)| *first)
+    };
+    resolve_quirk(sku)
+        .and_then(|quirk| quirk.wide_segments_from)
+        .or_else(listed)
+}
 
 /// The segments a model really has, where Govee is known to report another
 /// number

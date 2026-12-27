@@ -666,8 +666,8 @@ impl PacketManager {
         // `64 00 00 00` for a segment that is off
         // (fleshinachair/govee2mqtt-revived#70).
         all_codecs.push(NotifySegmentColors::codec::<5>(&["H2800", "H6079"]));
-        // Eight pages for 30 bulbs (lasswellt/govee-homeassistant#208)
-        all_codecs.push(NotifySegmentColors::codec::<8>(&["H7026"]));
+        // Eight pages for 30 bulbs (lasswellt/govee-homeassistant#208 and #310)
+        all_codecs.push(NotifySegmentColors::codec::<8>(&["H7026", "H7038"]));
 
         Self {
             codec_by_sku: Mutex::new(HashMap::new()),

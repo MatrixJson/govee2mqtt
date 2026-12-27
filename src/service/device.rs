@@ -18,8 +18,8 @@ use crate::platform_api::{
 };
 use crate::service::command_check::{CommandChecks, Route, Setting};
 use crate::service::quirks::{
-    known_segment_count, resolve_quirk, LocalSegmentProtocol, Quirk, ZoneLightSpec, BULB,
-    DEFAULT_COLOR_TEMP_RANGE,
+    known_segment_count, known_wide_segments_from, resolve_quirk, LocalSegmentProtocol, Quirk,
+    ZoneLightSpec, BULB, DEFAULT_COLOR_TEMP_RANGE,
 };
 use crate::service::segment_batch::{SegmentRequest, SegmentSetting};
 use crate::service::segment_resend::{MissedSegments, SentSegments};
@@ -44,6 +44,10 @@ pub(crate) const SOLID_COLOUR_MODE: u8 = 0x15;
 
 /// How many of the H6079's segments are on its pillar; the rest are its base
 const FLOOR_LAMP_PILLAR_SEGMENTS: u32 = 9;
+
+/// How many segments of a light the Platform API can set one by one, going by
+/// the lights it failed on, see `Device::needs_wide_mask`
+const PLATFORM_SEGMENTS: u32 = 16;
 
 /// What keeps a segment dark, see `Device::segment_wake`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1274,9 +1278,26 @@ impl Device {
     /// frame that has room for 32 of them, and its brightness by dimming the
     /// colour, as the frame for a brightness has not been tried on it.
     pub fn needs_wide_mask(&self, segment: u32) -> bool {
-        resolve_quirk(&self.sku)
-            .and_then(|quirk| quirk.wide_segments_from)
+        known_wide_segments_from(&self.sku)
+            .or_else(|| self.expected_wide_segments_from())
             .is_some_and(|first| segment >= first)
+    }
+
+    /// Every light with more than 16 segments that somebody reported on has
+    /// this fault (H7026, H7038, H702B and H705D: wez/govee2mqtt#733, #473 and
+    /// #701), so the others are expected to have it as well. Not one that
+    /// has its own way over the LAN, or more segments than the frame can name.
+    /// Nor one where Govee's two numbers disagree, as it is not known how many
+    /// segments that has.
+    fn expected_wide_segments_from(&self) -> Option<u32> {
+        if self.local_segment_protocol().is_some() {
+            return None;
+        }
+        let info = self.http_device_info.as_ref()?;
+        let count = info.supports_segmented_rgb()?.end;
+        let is_listed = info.last_listed_segment()?.checked_add(1)? == count;
+        let fits = (PLATFORM_SEGMENTS + 1..=crate::ble::WIDE_MASK_SEGMENTS).contains(&count);
+        (is_listed && fits).then_some(PLATFORM_SEGMENTS)
     }
 
     /// The colour of such a segment, before it was dimmed. `None` until it was
@@ -4772,6 +4793,51 @@ mod test {
             device.get_color_temperature_range(),
             Some(DEFAULT_COLOR_TEMP_RANGE)
         );
+    }
+
+    /// wez/govee2mqtt#473
+    #[test]
+    fn a_light_with_more_than_16_segments_needs_the_wide_mask() {
+        let first_wide = |sku: &str, count: u32, last: u32| {
+            let mut device = Device::new(sku, "AA:BB:CC:DD:EE:FF:42:2A");
+            device.http_device_info = Some(
+                serde_json::from_value(serde_json::json!({
+                    "sku": sku,
+                    "device": "AA:BB:CC:DD:EE:FF:42:2A",
+                    "deviceName": "String",
+                    "type": "devices.types.light",
+                    "capabilities": [{
+                        "type": "devices.capabilities.segment_color_setting",
+                        "instance": "segmentedColorRgb",
+                        "parameters": {
+                            "dataType": "STRUCT",
+                            "fields": [{
+                                "fieldName": "segment",
+                                "dataType": "Array",
+                                "elementType": "INTEGER",
+                                "size": {"min": 1, "max": count},
+                                "elementRange": {"min": 0, "max": last},
+                                "required": true
+                            }]
+                        }
+                    }],
+                }))
+                .unwrap(),
+            );
+            (0..64).find(|segment| device.needs_wide_mask(*segment))
+        };
+        assert_eq!(first_wide("H702B", 30, 29), Some(16));
+        assert_eq!(first_wide("H705D", 27, 26), Some(16));
+        // Known from its owner, whatever Govee says
+        assert_eq!(first_wide("H7038", 30, 29), Some(15));
+        assert_eq!(first_wide("H7026", 30, 14), Some(16));
+
+        // Few enough, more than the frame can name, and two numbers that disagree
+        assert_eq!(first_wide("H6199", 16, 15), None);
+        assert_eq!(first_wide("H7039", 45, 44), None);
+        assert_eq!(first_wide("H61A0", 18, 14), None);
+        // Has its own way over the LAN
+        assert_eq!(first_wide("H706B", 24, 23), None);
     }
 
     /// wez/govee2mqtt#567

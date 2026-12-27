@@ -1039,6 +1039,19 @@ impl HttpDeviceInfo {
         }
     }
 
+    /// The highest segment index that Govee lists. For many models it says 14
+    /// here and gives another number of segments.
+    pub fn last_listed_segment(&self) -> Option<u32> {
+        let cap = self.capability_by_instance("segmentedColorRgb")?;
+        match cap.struct_field_by_name("segment")?.field_type {
+            DeviceParameters::Array {
+                element_range: Some(ElementRange { max, .. }),
+                ..
+            } => Some(max),
+            _ => None,
+        }
+    }
+
     /// How many segments one request may name for the capability `instance`
     /// (`segmentedColorRgb` or `segmentedBrightness`), as Govee lists it. One
     /// when Govee does not say, which is what a request names without batching.
