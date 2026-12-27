@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): ninetieth pre-release
+# Govee to MQTT (Revived): ninety-first pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,30 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the ninetieth pre-release
+
+* **A new setting for lights that do not react at times: Repeat Missed Commands**
+  (`repeat_missed_commands`). It is for lights without LAN control, which get their
+  commands through your Govee account, where some get lost. A command that such a
+  light does not answer is sent once more. A light that misses three in a row is
+  controlled with your API key for a day.
+  * **It is off, and nothing changes until you turn it on.** Nobody has tried it on
+    a real light yet.
+  * "On" is never sent twice, so that a light somebody has just switched off by hand
+    does not come back on.
+  * Lights with LAN control do not need it: what they miss is always sent again.
+* **The log suggests that setting** for a light that often misses commands, once for
+  each light.
+* **Finding the right setting is easier.** The
+  [configuration page](https://github.com/fleshinachair/govee2mqtt-revived/blob/main/docs/CONFIG.md#which-setting-do-i-need)
+  now starts with a list of problems and the setting for each.
+* **Report a problem** shows how often each light answered a command, which tells us
+  which models this can be relied on for.
+
+The idea comes from
+[homebridge-govee](https://github.com/homebridge-plugins/homebridge-govee) and
+[lasswellt/govee-homeassistant](https://github.com/lasswellt/govee-homeassistant).
 
 ## New since the eighty-ninth pre-release
 

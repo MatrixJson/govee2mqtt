@@ -1,5 +1,13 @@
 # Changelog
 
+## Ninety-first pre-release
+
+- New setting Repeat Missed Commands, off by default, for lights without LAN control that do not react at times: sends a missed command once more, and uses your API key for a light that goes on missing them
+- The log suggests that setting for a light that often misses commands
+- The configuration page starts with a list of problems and the setting for each
+
+Nothing changes until you turn the setting on. It has not been tried on real lights yet. Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Ninetieth pre-release
 
 - The bridge finds an MQTT broker that starts after it, for instance after a power cut

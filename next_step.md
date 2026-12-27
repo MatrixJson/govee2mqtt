@@ -37,18 +37,29 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: ninetieth pre-release
+## Status: ninety-first pre-release
+
+On 2026-12-27: `GOVEE_REPEAT_MISSED_COMMANDS`, off by default
+(`service/account_commands.rs`). `LampCommand` in `service/lamp_command.rs` is now
+the one type for whole-lamp commands. `docs/CONFIG.md` starts with a table of
+problems and settings.
+
+Before it could become the default: reports (`account_answers`) that show which
+models answer by transaction. "On" is not repeated on purpose, although
+homebridge-plugins/homebridge-govee#1370 has a lost "on" too.
+
+---
+
+## Earlier status: ninetieth pre-release
 
 On 2026-12-27: four fixes that hold for more than one model, from comparing with
 other Govee integrations. `service/mqtt_connect.rs` gives each connection attempt a
-client of its own (from govee2mqtt-extended). `LanCommand` in `state.rs` repeats any
+client of its own (from govee2mqtt-extended). `LampCommand` repeats any
 whole-lamp LAN command once the status disagrees. `quirks::restarts_on_lan_power`
 keeps power commands off the LAN for an H60A6 with the faulty firmware
 (wez/govee2mqtt#747). `Device::expected_wide_segments_from` sends segment 17 and up
 of any light with 17 to 32 listed segments as the app's own frame (wez/govee2mqtt#473
 and #701). The weekly issue now lists the other projects' fixes too.
-Proposed, not built: check that a light answered an account command, repeat it if
-not, then use the API key.
 
 ---
 

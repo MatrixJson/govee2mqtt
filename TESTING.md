@@ -66,6 +66,14 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the ninety-first pre-release. For lights without LAN control, with your
+Govee account signed in:
+
+| You have | Try | Tell us |
+|---|---|---|
+| Any such light | Use it for a day, then open **Report a problem** on the web page | Its model and its `account_answers` |
+| One that does not react at times | Turn on **Repeat Missed Commands** and restart | Whether it still misses commands, and any log lines with `did not answer` or `did not follow` |
+
 New in the ninetieth pre-release:
 
 | You have | Try | Tell us |
