@@ -8,6 +8,7 @@ use crate::lan_api::{
     scene_effect_packets, Client as LanClient, DeviceColor, DeviceStatus as LanDeviceStatus,
     LanDevice,
 };
+use crate::music::{DirectStyle, StyleRoute, StyleShape};
 use crate::platform_api::{
     rate_limit_of, DeviceCapability, DeviceParameters, DeviceType, GoveeApiClient, HttpDeviceInfo,
     MusicModeSettings, FAN_SPEED_INSTANCE,
@@ -1544,25 +1545,25 @@ impl State {
     }
 
     /// The other way round, for frames that were tried through the account and
-    /// not over the LAN
+    /// not over the LAN. Says which way it went.
     async fn send_pt_real_account_or_lan(
-        self: &Arc<Self>,
+        &self,
         device: &Device,
         commands: Vec<String>,
         label: &str,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<ScenePath> {
         if device.iot_control_allowed() {
             if let Some((iot, entry)) = self.iot_device(device).await {
                 log::info!("Using IoT API to {label} for {device}");
                 iot.send_real(entry, commands).await?;
-                return Ok(());
+                return Ok(ScenePath::Account);
             }
         }
 
         if let Some(lan_dev) = &device.lan_device {
             log::info!("Using LAN API to {label} for {device}");
             lan_dev.send_real(commands).await?;
-            return Ok(());
+            return Ok(ScenePath::Lan);
         }
 
         anyhow::bail!(
@@ -3021,12 +3022,12 @@ impl State {
         let Some(lan_dev) = device.lan_device.as_ref() else {
             return Ok(());
         };
-        match device.lan_music_style(name) {
+        match device.direct_music_style(name) {
             // Automatic colours: a fixed colour given with the effect is not
             // remembered
             Some(style) => {
-                self.send_music_style_over_lan(&device, style, device.music_sensitivity(), None)
-                    .await?
+                self.send_music_style(&device, style, device.music_sensitivity(), None)
+                    .await?;
             }
             None => self.send_scene_over_lan(&device, lan_dev, name).await?,
         }
@@ -3298,7 +3299,8 @@ impl State {
     /// Tells the broker that a scene has been applied, on
     /// `gv2mqtt/<id>/scene-applied`, as `{"scene": name, "via": path}`.
     /// Not retained. Over the Platform API it goes out once Govee has accepted
-    /// the request; over the LAN once the light has answered a status query
+    /// the request, through the Govee account once it is sent, as Govee says
+    /// nothing back; over the LAN once the light has answered a status query
     /// after the scene packet, so that it is the light that is vouching for it.
     /// A light that does not answer gets no event.
     ///
@@ -3390,24 +3392,24 @@ impl State {
             return Ok(ScenePath::Lan);
         }
         // TODO: some plumbing to maintain offline scene controls for preferred-LAN control
-        if let Some(style) = device.lan_music_style(scene) {
+        if let Some(style) = device.direct_music_style(scene) {
             // Read fresh, as the Platform API path below does
             let sensitivity = self
                 .device_music_sensitivity(&device.id)
                 .await
                 .unwrap_or_else(|| device.music_sensitivity());
             match self
-                .send_music_style_over_lan(device, style, sensitivity, music_color)
+                .send_music_style(device, style, sensitivity, music_color)
                 .await
             {
-                Ok(()) => {
+                Ok(path) => {
                     self.device_mut(&device.sku, &device.id)
                         .await
                         .set_active_scene(Some(scene));
-                    return Ok(ScenePath::Lan);
+                    return Ok(path);
                 }
                 Err(err) => {
-                    log::info!("Not over LAN: {err:#}; using the Platform API for {device}");
+                    log::info!("Not directly: {err:#}; using the Platform API for {device}");
                 }
             }
         }
@@ -3466,7 +3468,16 @@ impl State {
             if let Some(client) = self.get_platform_client().await {
                 if let Some(info) = &device.http_device_info {
                     log::info!("Using Platform API to set {device} to scene {scene}");
-                    let settings = if scene.strip_prefix("Music: ").is_some() {
+                    let settings = if let Some(style) = scene.strip_prefix("Music: ") {
+                        if crate::music::direct_music_style(&device.sku, style)
+                            .is_some_and(|found| found.route == StyleRoute::AccountFirst)
+                        {
+                            log::warn!(
+                                "The Platform API is known to make this model go dark \
+                                 instead. It works through the Govee account: set the \
+                                 email and password of the account"
+                            );
+                        }
                         // Music styles carry the stored sensitivity preference:
                         // it cannot be sent on its own, so it rides the style
                         // change. Read it fresh rather than from `device`:
@@ -3509,31 +3520,42 @@ impl State {
         anyhow::bail!("Unable to set scene for {device}");
     }
 
-    /// Switches a light to a music style with the `33 05 13` frame over LAN,
-    /// with automatic colours, or one colour when `colour` is given
-    async fn send_music_style_over_lan(
+    /// Switches a light to a music style with the `33 05 13` frame, with
+    /// automatic colours, or one colour when `colour` is given. Says which way
+    /// it went.
+    async fn send_music_style(
         &self,
         device: &Device,
-        style: &crate::music::MusicStyle,
+        DirectStyle { route, style }: DirectStyle,
         sensitivity: u8,
         colour: Option<DeviceColor>,
-    ) -> anyhow::Result<()> {
-        let lan_dev = device
-            .lan_device
-            .as_ref()
-            .with_context(|| format!("{device} is not on the LAN"))?;
+    ) -> anyhow::Result<ScenePath> {
+        // Of the styles that go through the account, only the older ones have
+        // room for a colour. The others bring their own.
+        let takes_colour = route == StyleRoute::Lan || style.shape == StyleShape::Inline;
         let command = crate::ble::SetMusicStyle {
             style: style.profile,
             sensitivity: sensitivity.min(100),
             parameter: style.lan_parameter,
-            colour: colour.map(|c| [c.r, c.g, c.b]),
+            colour: colour.filter(|_| takes_colour).map(|c| [c.r, c.g, c.b]),
         };
         let encoded = Base64HexBytes::encode_for_sku("Generic:Light", &command)?.base64();
-        log::info!(
-            "Using LAN API to set {device} to music style {} (sensitivity {sensitivity})",
-            style.name
-        );
-        lan_dev.send_real(encoded).await
+        let label = format!("set music style {} (sensitivity {sensitivity})", style.name);
+        match route {
+            StyleRoute::AccountFirst => {
+                self.send_pt_real_account_or_lan(device, encoded, &label)
+                    .await
+            }
+            StyleRoute::Lan => {
+                let lan_dev = device
+                    .lan_device
+                    .as_ref()
+                    .with_context(|| format!("{device} is not on the LAN"))?;
+                log::info!("Using LAN API to {label} for {device}");
+                lan_dev.send_real(encoded).await?;
+                Ok(ScenePath::Lan)
+            }
+        }
     }
 
     /// A new music sensitivity takes effect at once where the light plays a
@@ -3556,16 +3578,16 @@ impl State {
         let on = device.device_state().map(|s| s.on) == Some(true);
         let Some(style) = device
             .active_scene_name()
-            .and_then(|effect| device.lan_music_style(effect))
+            .and_then(|effect| device.direct_music_style(effect))
             .filter(|_| on)
         else {
             return Ok(false);
         };
         let sent = self
-            .send_music_style_over_lan(&device, style, sensitivity, None)
+            .send_music_style(&device, style, sensitivity, None)
             .await;
         drop(permit);
-        sent.map(|()| true)
+        sent.map(|_| true)
     }
 
     /// Program music mode with a caller-chosen palette. LAN-only: the
@@ -3787,6 +3809,8 @@ const LAN_ONLY_LOOKUP_LIMIT: Duration = Duration::from_secs(15);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ScenePath {
     Lan,
+    /// Through the Govee account
+    Account,
     Platform,
 }
 
@@ -3794,6 +3818,7 @@ impl ScenePath {
     fn label(self) -> &'static str {
         match self {
             ScenePath::Lan => "lan",
+            ScenePath::Account => "account",
             ScenePath::Platform => "platform",
         }
     }
@@ -5570,6 +5595,57 @@ mod tests {
             .await
             .unwrap());
         assert_no_datagram(&sock).await;
+    }
+
+    /// wez/govee2mqtt#442: a style from the Platform API makes an H6022 go dark
+    #[tokio::test]
+    async fn an_h6022_gets_its_music_style_without_the_platform_api() {
+        const ID: &str = "AA:BB:CC:DD:EE:FF:60:22";
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket");
+        crate::lan_api::set_test_cmd_port(ID, sock.local_addr().unwrap().port());
+        let state: StateHandle = Arc::new(State::new());
+        for sku in ["H6022", "H612F"] {
+            let mut device = Device::new(sku, ID);
+            assert_eq!(device.direct_music_style("Music: Rhythm"), None, "{sku}");
+            // The account is enough
+            device.set_undoc_device_info(test_undoc_entry(sku, ID), None);
+            assert!(device.direct_music_style("Music: Rhythm").is_some());
+            // It is not connected here, so the LAN stands in for it
+            device.set_lan_device(LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: ID.to_string(),
+                sku: sku.to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+            let effect = |name: &str| device.direct_music_style(name).unwrap();
+            let red = Some(DeviceColor { r: 255, g: 0, b: 0 });
+
+            let path = state
+                .send_music_style(&device, effect("Music: Rhythm"), 50, red)
+                .await
+                .unwrap();
+            assert_eq!(path, ScenePath::Lan);
+            let frame = |bytes: &[u8]| Base64HexBytes::with_bytes(bytes.to_vec()).base64();
+            assert_eq!(
+                recv_lan_pt_real(&sock).await,
+                frame(&[0x33, 0x05, 0x13, 0x03, 50, 0, 1, 255, 0, 0])
+            );
+            if sku == "H612F" {
+                state
+                    .send_music_style(&device, effect("Music: Shiny"), 25, red)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    recv_lan_pt_real(&sock).await,
+                    frame(&[0x33, 0x05, 0x13, 0x31, 25])
+                );
+            }
+        }
     }
 
     #[tokio::test]

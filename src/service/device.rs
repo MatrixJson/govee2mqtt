@@ -11,6 +11,7 @@ use crate::frame_switches::OSCILLATION_INSTANCE;
 use crate::lamp_painting::{VibrantSlot, DEFAULT_SLOTS, VIBRANT_SLOTS};
 use crate::lamp_parts::PartState;
 use crate::lan_api::{DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice};
+use crate::music::{DirectStyle, StyleRoute};
 use crate::platform_api::{
     DeviceCapability, DeviceCapabilityState, DeviceParameters, DeviceType, HttpDeviceInfo,
     HttpDeviceState,
@@ -2442,11 +2443,14 @@ impl Device {
         self.effect_speed = Some(percent.min(100));
     }
 
-    /// The music style an effect name (`Music: <style>`) switches on over LAN,
-    /// if this device can do that and is reachable there
-    pub fn lan_music_style(&self, effect: &str) -> Option<&'static crate::music::MusicStyle> {
-        self.lan_device.as_ref()?;
-        crate::music::music_style_for_lan(&self.sku, effect.strip_prefix("Music: ")?)
+    /// The music style that an effect name (`Music: <style>`) stands for, if
+    /// this device takes it without the Platform API and can be reached that way
+    pub fn direct_music_style(&self, effect: &str) -> Option<DirectStyle> {
+        let found = crate::music::direct_music_style(&self.sku, effect.strip_prefix("Music: ")?)?;
+        let has_account = self.has_iot_topic() && self.iot_control_allowed();
+        let is_reachable =
+            self.lan_device.is_some() || (found.route == StyleRoute::AccountFirst && has_account);
+        is_reachable.then_some(found)
     }
 
     /// The `Music: <style>` effect this device offers for a reported style
@@ -4576,20 +4580,22 @@ mod test {
     }
 
     #[test]
-    fn music_effects_go_over_lan_only_where_the_table_allows() {
+    fn music_effects_go_directly_only_where_the_table_allows() {
         let mut h2800 = Device::new("H2800", "AA:BB:CC:DD:EE:FF:42:2A");
-        assert!(h2800.lan_music_style("Music: Sway").is_none());
+        assert!(h2800.direct_music_style("Music: Sway").is_none());
         h2800.set_lan_device(lan_device("H2800"));
         assert_eq!(
-            h2800.lan_music_style("Music: Sway").map(|s| s.profile),
+            h2800
+                .direct_music_style("Music: Sway")
+                .map(|found| found.style.profile),
             Some(0xa5)
         );
-        assert!(h2800.lan_music_style("Neon City").is_none());
-        assert!(h2800.lan_music_style("Music: Nope").is_none());
+        assert!(h2800.direct_music_style("Neon City").is_none());
+        assert!(h2800.direct_music_style("Music: Nope").is_none());
 
         let mut other = Device::new("H607C", "AA:BB:CC:DD:EE:FF:42:2A");
         other.set_lan_device(lan_device("H607C"));
-        assert!(other.lan_music_style("Music: Rhythm").is_none());
+        assert!(other.direct_music_style("Music: Rhythm").is_none());
     }
 
     /// The H2800 reports the sensitivity the bridge writes over LAN; a model
