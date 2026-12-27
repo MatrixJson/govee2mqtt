@@ -850,9 +850,60 @@ pub fn known_segment_count(sku: &str) -> Option<u32> {
         .or_else(listed)
 }
 
+/// Models and their first and last Wi-Fi firmware on which switching the lamp
+/// over the LAN restarts it
+const RESTARTS_ON_LAN_POWER: &[(&str, [u32; 3], [u32; 3])] = &[
+    // Off leaves it dark for some 20 seconds, then it is back on. For two of
+    // the owners in wez/govee2mqtt#747, on does the same. 1.00.41 is fine there,
+    // and 1.00.49 fixed it. Brightness and colour are not affected.
+    ("H60A6", [1, 0, 42], [1, 0, 48]),
+];
+
+/// Whether switching this lamp over the LAN makes it restart, which may leave
+/// it on. `firmware` is the Wi-Fi version from its LAN scan reply. An affected
+/// model with a version that cannot be read counts as one that does.
+pub fn restarts_on_lan_power(sku: &str, firmware: &str) -> bool {
+    let Some((_, first, last)) = RESTARTS_ON_LAN_POWER
+        .iter()
+        .find(|(model, ..)| *model == sku)
+    else {
+        return false;
+    };
+    let numbers: Option<Vec<u32>> = firmware
+        .trim()
+        .split('.')
+        .map(|part| part.parse().ok())
+        .collect();
+    let version = numbers.and_then(|numbers| <[u32; 3]>::try_from(numbers).ok());
+    version.is_none_or(|version| (*first..=*last).contains(&version))
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn only_the_faulty_firmware_restarts_on_lan_power() {
+        for (firmware, restarts) in [
+            ("1.00.41", false),
+            ("1.00.42", true),
+            ("1.00.48", true),
+            ("1.00.49", false),
+            ("1.01.00", false),
+            ("2.00.10", false),
+            ("", true),
+            ("1.00", true),
+            ("beta", true),
+        ] {
+            assert_eq!(
+                restarts_on_lan_power("H60A6", firmware),
+                restarts,
+                "{firmware}"
+            );
+        }
+        assert!(!restarts_on_lan_power("H60A1", "1.00.48"));
+        assert!(!restarts_on_lan_power("H60A1", ""));
+    }
 
     #[test]
     fn no_model_is_listed_twice() {
