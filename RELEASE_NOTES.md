@@ -80,8 +80,7 @@ models work as before.
 * **Dropping one stored answer from Govee no longer loses another that is just being
   saved.** Until now that cost an extra request, for example for a scene list.
 
-**The health check passes its automated tests, but has not been tried in a real
-container setup yet.**
+The health check works in magdalar's own setup (#84).
 
 ## New since the eighty-sixth pre-release
 
