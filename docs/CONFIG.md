@@ -485,6 +485,9 @@ your network; set `http_addr` to `127.0.0.1` to close it.
 |`--http-addr`|`HTTP_ADDR`|`http_addr`|`0.0.0.0`|IP address the web page listens on. `127.0.0.1` limits it to the local machine; `::` listens on IPv6.|
 |`--http-port`|`HTTP_PORT`|`http_port`|`8056`|Port the web page listens on. **Open web UI** in the add-on does not depend on it.|
 
+`/api/health` on that port says whether the bridge works; see
+[the health check](DOCKER.md#health-check).
+
 ## Device Events
 
 Some Govee devices emit *events* rather than ongoing state. Examples include

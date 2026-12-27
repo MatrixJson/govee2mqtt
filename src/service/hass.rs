@@ -2082,6 +2082,7 @@ async fn run_mqtt_loop(
     let mut disconnected_since: Option<tokio::time::Instant> = None;
 
     while let Some(event) = next_mqtt_event(&subscriber, disconnected_since).await? {
+        note_connection(&state, &event);
         match event {
             Event::Message(msg) => {
                 let router = router.clone();
@@ -2116,6 +2117,15 @@ async fn run_mqtt_loop(
     log::info!("subscriber.recv loop terminated");
 
     Ok(())
+}
+
+/// Keeps the health check up to date
+fn note_connection(state: &StateHandle, event: &Event) {
+    match event {
+        Event::Connected(status) => state.set_mqtt_connected(status.is_successful()),
+        Event::Disconnected(_) => state.set_mqtt_connected(false),
+        Event::Message(_) => {}
+    }
 }
 
 /// Waits for the next client event. While disconnected, fails if none
@@ -2242,6 +2252,7 @@ pub async fn spawn_hass_integration(
             client: client.clone(),
         })
         .await;
+    state.set_mqtt_connected(true);
 
     let disco_prefix = args.hass_discovery_prefix()?;
     state.set_hass_disco_prefix(disco_prefix).await;
@@ -3894,6 +3905,20 @@ mod tests {
             .unwrap()
             .mode_change_count();
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn the_broker_connection_is_noted() {
+        use mosquitto_rs::{ConnectionStatus, ReasonCode};
+        let state: StateHandle = Arc::new(crate::service::state::State::new());
+        let after = |event: Event| {
+            note_connection(&state, &event);
+            state.is_mqtt_connected()
+        };
+        assert!(after(Event::Connected(ConnectionStatus(0))));
+        assert!(!after(Event::Disconnected(ReasonCode(7))));
+        assert!(!after(Event::Connected(ConnectionStatus(5))), "refused");
+        assert!(after(Event::Connected(ConnectionStatus(0))));
     }
 
     #[tokio::test]

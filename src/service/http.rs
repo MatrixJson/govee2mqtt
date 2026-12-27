@@ -15,6 +15,7 @@ use crate::service::account_login::LoginRefusal;
 use crate::service::coordinator::Coordinator;
 use crate::service::device::{Device, DeviceState};
 use crate::service::diagnostics;
+use crate::service::health::Health;
 use crate::service::state::StateHandle;
 use anyhow::Context;
 use axum::extract::rejection::JsonRejection;
@@ -70,6 +71,17 @@ async fn resolve_device_for_control(
 
 async fn resolve_device_read_only(state: &StateHandle, id: &str) -> Result<Device, Response> {
     state.resolve_device_read_only(id).await.map_err(not_found)
+}
+
+/// Whether the bridge works, see `govee health`
+async fn health(State(state): State<StateHandle>) -> Response {
+    let health = Health::of(&state).await;
+    let code = if health.healthy {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (code, Json(health)).into_response()
 }
 
 /// Returns a json array of device information
@@ -416,6 +428,7 @@ fn build_router(state: StateHandle) -> Router {
     Router::new()
         .route("/api/devices", get(list_devices))
         .route("/api/diagnostics", get(diagnostics_report))
+        .route("/api/health", get(health))
         .route("/api/device/{id}/power/on", get(device_power_on))
         .route("/api/device/{id}/power/off", get(device_power_off))
         .route(

@@ -5,6 +5,7 @@ pub mod device;
 pub mod diagnostics;
 pub mod feast;
 pub mod hass;
+pub mod health;
 pub mod http;
 pub mod iot;
 pub mod iot_drops;

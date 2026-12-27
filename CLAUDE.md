@@ -208,7 +208,7 @@ once after 120 s when a sign-in failed right after a 2FA code was entered.
 | Path | Responsibility |
 |---|---|
 | `src/main.rs` | CLI (clap), logging, `opt_env_var` with `*_FILE` secret support |
-| `src/commands/` | Subcommands; `serve.rs` is the service |
+| `src/commands/` | Subcommands; `serve.rs` is the service, `health.rs` the health check of the Docker image |
 | `src/service/state.rs` | Shared `State`: device map, clients, control dispatch, scenes |
 | `src/service/device.rs` | `Device`: per-source info and state, capability decisions |
 | `src/service/quirks.rs` | Per-SKU overrides |
@@ -221,6 +221,7 @@ once after 120 s when a sign-in failed right after a 2FA code was entered.
 | `src/service/diagnostics.rs` | The sanitized "Report a problem" data. It ends up in public issues: add only approved items |
 | `src/service/poll_backoff.rs` | Pauses status polling after "too many requests" |
 | `src/service/http.rs`, `assets/` | HTTP API and web UI |
+| `src/service/health.rs` | What `/api/health` answers. An orchestrator may restart an unhealthy container, so count only what a restart can help |
 | `src/hass_mqtt/` | One module per HA entity type, plus `enumerator.rs` |
 | `src/platform_api.rs` | Official Platform API client and schema types |
 | `src/undoc_api.rs` | Undocumented account API: login, rooms, IoT cert, one-clicks |

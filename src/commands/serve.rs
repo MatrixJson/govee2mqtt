@@ -16,7 +16,7 @@ use chrono::Utc;
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
 use std::future::Future;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use tokio::time::{sleep, Duration};
 
@@ -32,6 +32,18 @@ pub struct ListenArgs {
     /// The address on which the HTTP API will listen
     #[arg(long, default_value_t = IpAddr::V4(Ipv4Addr::new(0,0,0,0)), env = "HTTP_ADDR")]
     http_addr: IpAddr,
+}
+
+impl ListenArgs {
+    /// Where another program on this machine reaches the HTTP API
+    pub fn local_addr(&self) -> SocketAddr {
+        let addr = match self.http_addr {
+            IpAddr::V4(addr) if addr.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
+            IpAddr::V6(addr) if addr.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
+            addr => addr,
+        };
+        SocketAddr::new(addr, self.http_port)
+    }
 }
 
 #[derive(clap::Parser, Debug)]
@@ -607,6 +619,26 @@ impl ServeCommand {
         }
 
         http_server.await.context("the HTTP server task ended")
+    }
+}
+
+#[cfg(test)]
+mod listen_test {
+    use super::*;
+
+    #[test]
+    fn the_http_api_is_reached_where_it_listens() {
+        let reached = |addr: &str| {
+            ListenArgs {
+                http_port: 8057,
+                http_addr: addr.parse().unwrap(),
+            }
+            .local_addr()
+            .to_string()
+        };
+        assert_eq!(reached("0.0.0.0"), "127.0.0.1:8057");
+        assert_eq!(reached("::"), "[::1]:8057");
+        assert_eq!(reached("192.168.1.2"), "192.168.1.2:8057");
     }
 }
 

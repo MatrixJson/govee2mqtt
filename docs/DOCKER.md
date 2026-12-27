@@ -71,3 +71,47 @@ $ docker compose up -d
 $ docker logs govee2mqtt --follow
 ```
 
+## Health check
+
+The image has a health check, so `docker ps` shows the container as `healthy` or
+`unhealthy`. You do not have to set anything up. Every 30 seconds it runs
+`govee health`, which asks the bridge itself, and three failures in a row make it
+`unhealthy`:
+
+* the bridge does not answer, or is stuck
+* the connection to the MQTT broker is down
+
+Waiting for a verification code from Govee counts as healthy, as a restart would
+make the code useless. A lost connection to Govee's cloud is reported, but does
+not count as unhealthy: lights on your network still work.
+
+Docker itself only shows the result. To act on it, use something that watches for
+it, such as Komodo or Portainer. If MQTT stays down for five minutes, the bridge
+exits by itself, and `restart: unless-stopped` starts it again.
+
+The check finds the web page through `HTTP_ADDR` and `HTTP_PORT`. If you set those
+with `--http-addr` or `--http-port` instead, give the check the same, or turn it
+off with `disable: true`:
+
+```yaml
+    healthcheck:
+      test: ["CMD", "/app/govee", "health", "--http-port", "8057"]
+```
+
+To watch the bridge from elsewhere, open `http://<address>:8056/api/health`. It
+answers with status 200 if all is well and 503 if not:
+
+```json
+{
+  "healthy": true,
+  "problem": null,
+  "version": "2026.12.27.1800",
+  "mqtt_connected": true,
+  "govee_account_connected": true,
+  "devices": 12
+}
+```
+
+`govee_account_connected` is `false` if you have not set your Govee email and
+password.
+

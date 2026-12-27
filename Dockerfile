@@ -45,6 +45,10 @@ ENV \
 
 VOLUME /data
 
+# The start may take a while, and there is no shell or curl in this image
+HEALTHCHECK --interval=30s --timeout=10s --start-period=2m --retries=3 \
+  CMD ["/app/govee", "health"]
+
 CMD ["/app/govee", \
   "serve", \
   "--govee-iot-key=/data/iot.key", \

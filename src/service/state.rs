@@ -30,6 +30,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{
@@ -196,6 +197,8 @@ pub struct State {
     account_login: AccountLogin,
     iot_client: Mutex<Option<IotClient>>,
     hass_client: Mutex<Option<HassClient>>,
+    /// Whether the local MQTT broker can be reached
+    mqtt_connected: AtomicBool,
     hass_discovery_prefix: Mutex<String>,
     /// The devices that Home Assistant has been told about, each with whether
     /// the Platform API had described it by then.
@@ -522,6 +525,15 @@ impl State {
 
     pub async fn get_hass_client(&self) -> Option<HassClient> {
         self.hass_client.lock().await.clone()
+    }
+
+    pub fn set_mqtt_connected(&self, connected: bool) {
+        self.mqtt_connected.store(connected, Ordering::Relaxed);
+    }
+
+    /// Whether the connection to the local MQTT broker is up
+    pub fn is_mqtt_connected(&self) -> bool {
+        self.mqtt_connected.load(Ordering::Relaxed)
     }
 
     pub async fn set_iot_client(&self, client: IotClient) {
