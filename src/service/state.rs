@@ -4,10 +4,7 @@ use crate::ble::{
 };
 use crate::frame_switches::FrameSwitch;
 use crate::hass_mqtt::light::{colour_without_effect, NO_EFFECT};
-use crate::lan_api::{
-    scene_effect_packets, Client as LanClient, DeviceColor, DeviceStatus as LanDeviceStatus,
-    LanDevice,
-};
+use crate::lan_api::{scene_effect_packets, Client as LanClient, DeviceColor, LanDevice};
 use crate::music::{DirectStyle, StyleRoute, StyleShape};
 use crate::platform_api::{
     rate_limit_of, DeviceCapability, DeviceParameters, DeviceType, GoveeApiClient, HttpDeviceInfo,
@@ -21,6 +18,7 @@ use crate::service::device::{lan_scenes_wanted, Device, GroupLight};
 use crate::service::hass::{topic_safe_id, HassClient};
 use crate::service::iot::IotClient;
 use crate::service::iot_drops::{IotDrops, SUSPENDED_FOR};
+use crate::service::lamp_command::LampCommand;
 use crate::service::poll_backoff::PollBackoff;
 use crate::service::quirks::{known_wide_segments_from, restarts_on_lan_power};
 use crate::service::segment_batch::{
@@ -898,9 +896,9 @@ impl State {
     async fn send_lan_command(
         self: &Arc<Self>,
         device: &LanDevice,
-        command: LanCommand,
+        command: LampCommand,
     ) -> anyhow::Result<()> {
-        command.send(device).await?;
+        command.send_over_lan(device).await?;
         self.confirm_lan_command(device, command).await
     }
 
@@ -910,9 +908,9 @@ impl State {
     async fn confirm_lan_command(
         self: &Arc<Self>,
         device: &LanDevice,
-        command: LanCommand,
+        command: LampCommand,
     ) -> anyhow::Result<()> {
-        self.await_lan_status(device, command, command.sends())
+        self.await_lan_status(device, command, command.lan_sends())
             .await
     }
 
@@ -921,7 +919,7 @@ impl State {
     async fn await_lan_status(
         self: &Arc<Self>,
         device: &LanDevice,
-        command: LanCommand,
+        command: LampCommand,
         sends: u32,
     ) -> anyhow::Result<()> {
         let Some(client) = self.get_lan_client().await else {
@@ -934,7 +932,7 @@ impl State {
         while Instant::now() <= deadline {
             let status = client.query_status(device).await?;
             let is_confirmed = command.is_confirmed_by(&status, first_sent.elapsed());
-            let is_due = sends_left > 0 && command.resend_due(sent.elapsed(), status.on);
+            let is_due = sends_left > 0 && command.lan_resend_due(sent.elapsed(), status.on);
             self.device_mut(&device.sku, &device.device)
                 .await
                 .set_lan_device_status(status);
@@ -943,7 +941,7 @@ impl State {
             }
             if is_due {
                 log::info!("{device:?} has not taken {command:?}; sending it again");
-                command.send(device).await?;
+                command.send_over_lan(device).await?;
                 sends_left -= 1;
                 sent = Instant::now();
             }
@@ -1001,7 +999,7 @@ impl State {
     /// Asks a lamp on the LAN that was switched another way what it shows now
     async fn read_back_power(self: &Arc<Self>, device: &Device, on: bool) {
         if let Some(lan_dev) = &device.lan_device {
-            let command = LanCommand::Power(on);
+            let command = LampCommand::Power(on);
             if let Err(err) = self.await_lan_status(lan_dev, command, 1).await {
                 log::warn!("While asking {device} for its status: {err:#}");
             }
@@ -1033,7 +1031,7 @@ impl State {
             log::info!("Using LAN API to set {device} light power state");
             self.note_command(device, Route::Lan, Setting::Power(on))
                 .await;
-            self.send_lan_command(lan_dev, LanCommand::Power(on))
+            self.send_lan_command(lan_dev, LampCommand::Power(on))
                 .await?;
             return Ok(());
         }
@@ -1042,7 +1040,8 @@ impl State {
             if let Some(iot) = self.iot_for_command(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} light power state");
-                    iot.set_power_state(&info.entry, on).await?;
+                    iot.send_lamp_command(&info.entry, LampCommand::Power(on))
+                        .await?;
                     self.note_command(device, Route::Iot, Setting::Power(on))
                         .await;
                     self.read_back_power(device, on).await;
@@ -1142,7 +1141,7 @@ impl State {
             log::info!("Using LAN API to set {device} power state");
             self.note_command(device, Route::Lan, Setting::Power(on))
                 .await;
-            self.send_lan_command(lan_dev, LanCommand::Power(on))
+            self.send_lan_command(lan_dev, LampCommand::Power(on))
                 .await?;
             return Ok(());
         }
@@ -1151,7 +1150,8 @@ impl State {
             if let Some(iot) = self.iot_for_command(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} power state");
-                    iot.set_power_state(&info.entry, on).await?;
+                    iot.send_lamp_command(&info.entry, LampCommand::Power(on))
+                        .await?;
                     self.note_command(device, Route::Iot, Setting::Power(on))
                         .await;
                     self.read_back_power(device, on).await;
@@ -1259,7 +1259,7 @@ impl State {
             log::info!("Using LAN API to set {device} brightness");
             self.note_command(device, Route::Lan, Setting::Brightness(percent))
                 .await;
-            self.send_lan_command(lan_dev, LanCommand::Brightness(percent))
+            self.send_lan_command(lan_dev, LampCommand::Brightness(percent))
                 .await?;
             return Ok(());
         }
@@ -1272,7 +1272,8 @@ impl State {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} brightness");
                     let value = device.iot_brightness_to_send(percent);
-                    iot.set_brightness(&info.entry, value).await?;
+                    iot.send_lamp_command(&info.entry, LampCommand::Brightness(value))
+                        .await?;
                     self.note_command(device, Route::Iot, Setting::Brightness(percent))
                         .await;
                     return Ok(());
@@ -1302,8 +1303,8 @@ impl State {
         self.forget_wide_segments(device).await;
         if let Some(lan_dev) = &device.lan_device {
             log::info!("Using LAN API to set {device} color temperature");
-            let command = LanCommand::Kelvin(kelvin);
-            command.send(lan_dev).await?;
+            let command = LampCommand::Kelvin(kelvin);
+            command.send_over_lan(lan_dev).await?;
             // Clear before confirming, which emits the state notification: the scene
             // must already be cleared or HA briefly sees the new color + old scene.
             {
@@ -1326,7 +1327,8 @@ impl State {
             if let Some(iot) = self.iot_for_command(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} color temperature");
-                    iot.set_color_temperature(&info.entry, kelvin).await?;
+                    iot.send_lamp_command(&info.entry, LampCommand::Kelvin(kelvin))
+                        .await?;
                     self.device_mut(&device.sku, &device.id)
                         .await
                         .set_active_scene(None);
@@ -2103,9 +2105,9 @@ impl State {
         self.forget_wide_segments(device).await;
 
         if let Some(lan_dev) = &device.lan_device {
-            let command = LanCommand::Colour(DeviceColor { r, g, b });
+            let command = LampCommand::Colour(DeviceColor { r, g, b });
             log::info!("Using LAN API to set {device} color");
-            command.send(lan_dev).await?;
+            command.send_over_lan(lan_dev).await?;
             // Clear before confirming, which emits the state notification: the scene
             // must already be cleared or HA briefly sees the new color + old scene.
             self.device_mut(&device.sku, &device.id)
@@ -2119,7 +2121,8 @@ impl State {
             if let Some(iot) = self.iot_for_command(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} color");
-                    iot.set_color_rgb(&info.entry, r, g, b).await?;
+                    let command = LampCommand::Colour(DeviceColor { r, g, b });
+                    iot.send_lamp_command(&info.entry, command).await?;
                     self.device_mut(&device.sku, &device.id)
                         .await
                         .set_active_scene(None);
@@ -3693,69 +3696,6 @@ impl State {
     }
 }
 
-/// How long to hold out for the exact value before a near one will do
-const EXACT_READ_BACK: Duration = Duration::from_secs(1);
-
-/// How long the lamp gets to confirm a LAN command before the next send
-const LAN_RESEND_AFTER: Duration = Duration::from_millis(1500);
-
-/// A command for the whole lamp that its LAN status confirms
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LanCommand {
-    Power(bool),
-    Brightness(u8),
-    Kelvin(u32),
-    Colour(DeviceColor),
-}
-
-impl LanCommand {
-    async fn send(self, device: &LanDevice) -> anyhow::Result<()> {
-        match self {
-            Self::Power(on) => device.send_turn(on).await,
-            Self::Brightness(percent) => device.send_brightness(percent).await,
-            Self::Kelvin(kelvin) => device.send_color_temperature_kelvin(kelvin).await,
-            Self::Colour(color) => device.send_color_rgb(color).await,
-        }
-    }
-
-    fn is_confirmed_by(self, status: &LanDeviceStatus, waited: Duration) -> bool {
-        match self {
-            Self::Power(on) => status.on == on,
-            Self::Brightness(percent) => {
-                reads_back(status.brightness.into(), percent.into(), 1, waited)
-            }
-            Self::Kelvin(kelvin) => {
-                reads_back(status.color_temperature_kelvin, kelvin, 100, waited)
-            }
-            Self::Colour(color) => status.color == color,
-        }
-    }
-
-    /// How often it is sent in all, while unconfirmed. Some lamps never report
-    /// the exact colour or white they were given, so those get one more try.
-    fn sends(self) -> u32 {
-        match self {
-            Self::Power(_) => 3,
-            Self::Brightness(_) | Self::Kelvin(_) | Self::Colour(_) => 2,
-        }
-    }
-
-    /// Whether it should go out again. A lamp that is off is not given a
-    /// colour or brightness twice: somebody may have just switched it off, and
-    /// it could wake up.
-    fn resend_due(self, waited: Duration, lamp_is_on: bool) -> bool {
-        waited >= LAN_RESEND_AFTER && (lamp_is_on || matches!(self, Self::Power(_)))
-    }
-}
-
-/// Whether a value read back from a device confirms the one that was sent.
-/// Some lamps report brightness or color temperature slightly rounded, and
-/// insisting on equality holds up the next command until the wait times out.
-/// A near value is not taken at once, because it may be the old one.
-fn reads_back(actual: u32, wanted: u32, tolerance: u32, waited: Duration) -> bool {
-    actual == wanted || (waited >= EXACT_READ_BACK && actual.abs_diff(wanted) <= tolerance)
-}
-
 fn retain_executable_scenes(categories: &mut Vec<SceneCatalogCategory>) {
     for category in categories.iter_mut() {
         category.scenes.retain(|scene| !scene.name.is_empty());
@@ -4075,6 +4015,7 @@ fn enrich_scene_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lan_api::DeviceStatus as LanDeviceStatus;
     use crate::platform_api::test::SceneCatalogFixture;
     use crate::platform_api::DeviceCapabilityKind;
 
@@ -4618,39 +4559,6 @@ mod tests {
         ];
         let result = sort_and_dedup_scenes(scenes);
         assert_eq!(result, vec!["aurora", "Blaze", "Sunset"]);
-    }
-
-    #[test]
-    fn a_rounded_read_back_is_accepted_only_after_waiting() {
-        let soon = Duration::from_millis(100);
-        let later = EXACT_READ_BACK;
-        assert!(reads_back(50, 50, 1, soon));
-        assert!(!reads_back(49, 50, 1, soon));
-        assert!(reads_back(49, 50, 1, later));
-        assert!(!reads_back(48, 50, 1, later));
-        assert!(reads_back(4000, 4100, 100, later));
-        assert!(!reads_back(4000, 4101, 100, later));
-    }
-
-    #[test]
-    fn an_unconfirmed_lan_command_is_sent_again() {
-        let soon = Duration::from_millis(1400);
-        let later = Duration::from_millis(1500);
-        let power = LanCommand::Power(true);
-        assert_eq!(power.sends(), 3);
-        assert!(!power.resend_due(soon, false));
-        assert!(power.resend_due(later, false));
-
-        for command in [
-            LanCommand::Brightness(40),
-            LanCommand::Kelvin(4000),
-            LanCommand::Colour(DeviceColor { r: 1, g: 2, b: 3 }),
-        ] {
-            assert_eq!(command.sends(), 2);
-            assert!(!command.resend_due(soon, true));
-            assert!(command.resend_due(later, true));
-            assert!(!command.resend_due(later, false), "it may wake the lamp");
-        }
     }
 
     /// wez/govee2mqtt#747

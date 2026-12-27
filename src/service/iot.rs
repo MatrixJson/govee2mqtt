@@ -5,15 +5,17 @@ use crate::ble::{
 use crate::lan_api::{DeviceColor, DeviceStatus};
 use crate::platform_api::{from_json, DeviceType};
 use crate::service::device::{BrightnessSource, Device, SOLID_COLOUR_MODE};
+use crate::service::lamp_command::LampCommand;
 use crate::service::segment_resend::MissedSegments;
 use crate::service::state::StateHandle;
-use crate::undoc_api::{ms_timestamp, DeviceEntry, LoginAccountResponse, ParsedOneClick};
+use crate::undoc_api::{DeviceEntry, LoginAccountResponse, ParsedOneClick};
 use crate::UndocApiArguments;
 use anyhow::Context;
 use async_channel::Receiver;
 use chrono::Utc;
 use mosquitto_rs::{Event, QoS};
 use serde::{Deserialize, Deserializer};
+use serde_json::{json, Value as JsonValue};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -51,161 +53,51 @@ impl IotClient {
     }
 
     pub async fn request_status_update(&self, device: &DeviceEntry) -> anyhow::Result<()> {
-        let device_topic = device.device_topic()?;
+        let msg = json!({
+            "cmd": "status",
+            "cmdVersion": 2,
+            "transaction": new_transaction(),
+            "type": 0,
+        });
+        self.publish(device, msg).await
+    }
 
+    /// A brightness is a percentage for most models, see
+    /// `Device::iot_brightness_to_send`
+    pub async fn send_lamp_command(
+        &self,
+        device: &DeviceEntry,
+        command: LampCommand,
+    ) -> anyhow::Result<()> {
+        log::trace!("sending {command:?} to {}", device.device);
+        let (cmd, data) = command.iot_message(&device.sku);
+        self.send_command(device, cmd, data)
+            .await
+            .with_context(|| format!("sending {command:?} through AWS IoT"))
+    }
+
+    async fn send_command(
+        &self,
+        device: &DeviceEntry,
+        cmd: &str,
+        data: JsonValue,
+    ) -> anyhow::Result<()> {
+        let msg = json!({
+            "cmd": cmd,
+            "data": data,
+            "cmdVersion": 0,
+            "transaction": new_transaction(),
+            "type": 1,
+        });
+        self.publish(device, msg).await
+    }
+
+    async fn publish(&self, device: &DeviceEntry, msg: JsonValue) -> anyhow::Result<()> {
+        let device_topic = device.device_topic()?;
+        let payload = serde_json::to_string(&json!({ "msg": msg }))?;
         self.client
-            .publish(
-                device_topic,
-                serde_json::to_string(&serde_json::json!({
-                    "msg": {
-                        "cmd": "status",
-                        "cmdVersion": 2,
-                        "transaction": format!("v_{}000", ms_timestamp()),
-                        "type": 0,
-                    }
-                }))?,
-                QoS::AtMostOnce,
-                false,
-            )
+            .publish(device_topic, payload, QoS::AtMostOnce, false)
             .await?;
-
-        Ok(())
-    }
-
-    pub async fn set_power_state(&self, device: &DeviceEntry, on: bool) -> anyhow::Result<()> {
-        log::trace!("set_power_state for {} to {on}", device.device);
-        let device_topic = device.device_topic()?;
-
-        fn pwr(is_on: bool, on: u8, off: u8) -> u8 {
-            if is_on {
-                on
-            } else {
-                off
-            }
-        }
-
-        let power_state = match device.sku.as_str() {
-            "H5080" | "H5083" => pwr(on, 17, 16),
-            _ => pwr(on, 1, 0),
-        };
-
-        self.client
-            .publish(
-                device_topic,
-                serde_json::to_string(&serde_json::json!({
-                    "msg": {
-                        "cmd": "turn",
-                        "data": {
-                            "val": power_state,
-                        },
-                        "cmdVersion": 0,
-                        "transaction": format!("v_{}000", ms_timestamp()),
-                        "type": 1,
-                    }
-                }))?,
-                QoS::AtMostOnce,
-                false,
-            )
-            .await
-            .context("IotClient::set_power_state")?;
-        Ok(())
-    }
-
-    /// `value` is a percentage for most models, see `Device::iot_brightness_to_send`
-    pub async fn set_brightness(&self, device: &DeviceEntry, value: u8) -> anyhow::Result<()> {
-        log::trace!("set_brightness for {} to {value}", device.device);
-        let device_topic = device.device_topic()?;
-        self.client
-            .publish(
-                device_topic,
-                serde_json::to_string(&serde_json::json!({
-                    "msg": {
-                        "cmd": "brightness",
-                        "data": {
-                            "val": value,
-                        },
-                        "cmdVersion": 0,
-                        "transaction": format!("v_{}000", ms_timestamp()),
-                        "type": 1,
-                    }
-                }))?,
-                QoS::AtMostOnce,
-                false,
-            )
-            .await
-            .context("IotClient::set_brightness")?;
-        Ok(())
-    }
-
-    pub async fn set_color_temperature(
-        &self,
-        device: &DeviceEntry,
-        kelvin: u32,
-    ) -> anyhow::Result<()> {
-        log::trace!("set_color_temperature for {} to {kelvin}", device.device);
-        let device_topic = device.device_topic()?;
-
-        self.client
-            .publish(
-                device_topic,
-                serde_json::to_string(&serde_json::json!({
-                    "msg": {
-                        "cmd": "colorwc",
-                        "data": {
-                            "color": {
-                                "r": 0,
-                                "g": 0,
-                                "b": 0,
-                            },
-                            "colorTemInKelvin": kelvin,
-                        },
-                        "cmdVersion": 0,
-                        "transaction": format!("v_{}000", ms_timestamp()),
-                        "type": 1,
-                    }
-                }))?,
-                QoS::AtMostOnce,
-                false,
-            )
-            .await
-            .context("IotClient::set_color_temperature")?;
-        Ok(())
-    }
-
-    pub async fn set_color_rgb(
-        &self,
-        device: &DeviceEntry,
-        r: u8,
-        g: u8,
-        b: u8,
-    ) -> anyhow::Result<()> {
-        log::trace!("set_color_rgb for {} to {r},{g},{b}", device.device);
-        let device_topic = device.device_topic()?;
-
-        self.client
-            .publish(
-                device_topic,
-                serde_json::to_string(&serde_json::json!({
-                    "msg": {
-                        "cmd": "colorwc",
-                        "data": {
-                            "color":{
-                                "r": r,
-                                "g": g,
-                                "b": b,
-                            },
-                            "colorTemInKelvin": 0,
-                        },
-                        "cmdVersion": 0,
-                        "transaction": format!("v_{}000", ms_timestamp()),
-                        "type": 1,
-                    }
-                }))?,
-                QoS::AtMostOnce,
-                false,
-            )
-            .await
-            .context("IotClient::set_color_rgb")?;
         Ok(())
     }
 
@@ -238,27 +130,8 @@ impl IotClient {
         commands: Vec<String>,
     ) -> anyhow::Result<()> {
         log::trace!("{cmd} for {} to {commands:?}", device.device);
-        let device_topic = device.device_topic()?;
-
-        self.client
-            .publish(
-                device_topic,
-                serde_json::to_string(&serde_json::json!({
-                    "msg": {
-                        "cmd": cmd,
-                        "data": {
-                            "command": commands,
-                        },
-                        "cmdVersion": 0,
-                        "transaction": format!("v_{}000", ms_timestamp()),
-                        "type": 1,
-                    }
-                }))?,
-                QoS::AtMostOnce,
-                false,
-            )
-            .await?;
-        Ok(())
+        self.send_command(device, cmd, json!({ "command": commands }))
+            .await
     }
 
     pub async fn activate_one_click(&self, item: &ParsedOneClick) -> anyhow::Result<()> {

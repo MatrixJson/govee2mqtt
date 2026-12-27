@@ -9,6 +9,7 @@ pub mod health;
 pub mod http;
 pub mod iot;
 pub mod iot_drops;
+pub mod lamp_command;
 pub mod mqtt_connect;
 #[cfg(test)]
 pub mod mqtt_test_broker;
