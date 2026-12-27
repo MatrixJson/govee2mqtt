@@ -32,9 +32,7 @@ use crate::platform_api::{
 };
 use crate::service::device::Device as ServiceDevice;
 use crate::service::hass::{availability_topic, oneclick_topic, purge_cache_topic};
-use crate::service::quirks::{
-    sku_has_screen_sync_modes, sku_has_untried_element_switches, sku_supports_video_mode,
-};
+use crate::service::quirks::{sku_has_screen_sync_modes, sku_supports_video_mode};
 use crate::service::state::StateHandle;
 use crate::version_info::govee_version;
 use anyhow::Context;
@@ -324,14 +322,6 @@ pub async fn enumerate_entities_for_device(
             entities.add(CapabilitySwitch::motion_mode(d, state).await?);
             entities.add(MotionDistanceSelect::new(d, state)?);
             entities.add(MotionTimeoutNumber::new(d, state)?);
-        }
-    }
-
-    // Experimental: the panel and the ring of a lamp, added disabled. Their
-    // command only goes out over AWS IoT.
-    if sku_has_untried_element_switches(&d.sku) && iot_reachable {
-        for switch in CapabilitySwitch::untried_element_toggles(d, state).await? {
-            entities.add(switch);
         }
     }
 
@@ -975,49 +965,6 @@ mod test {
         assert_eq!(ids("H60B0", false).await, 0);
         assert_eq!(ids("H6062", true).await, 0);
         assert_eq!(ids("H2800", true).await, 0);
-    }
-
-    /// The experimental switches need the Govee account, and only the H60A1
-    /// gets them
-    #[tokio::test]
-    async fn panel_and_ring_switches_for_the_h60a1() {
-        let count = |sku: &'static str, account: bool| async move {
-            let mut device = ServiceDevice::new(sku, DEVICE_ID);
-            if account {
-                let entry = serde_json::json!({
-                    "attributesId": 0,
-                    "device": DEVICE_ID,
-                    "deviceExt": {
-                        "deviceSettings": r#"{"topic":"GA/test"}"#,
-                        "extResources": "{}",
-                        "lastDeviceData": "{}"
-                    },
-                    "deviceName": "Ceiling",
-                    "goodsType": 0,
-                    "groupId": 0,
-                    "sku": sku,
-                    "spec": "",
-                    "supportScene": 0,
-                    "versionHard": "1.0",
-                    "versionSoft": "1.0"
-                });
-                device.set_undoc_device_info(
-                    crate::platform_api::from_json(entry.to_string()).unwrap(),
-                    None,
-                );
-            }
-            let entities = enumerate_for_device(&device).await;
-            let ids = entities.unique_ids();
-            ids.iter()
-                .filter(|id| {
-                    id.ends_with("-mainLightToggle") || id.ends_with("-backgroundLightToggle")
-                })
-                .count()
-        };
-
-        assert_eq!(count("H60A1", true).await, 2);
-        assert_eq!(count("H60A1", false).await, 0);
-        assert_eq!(count("H6062", true).await, 0);
     }
 
     /// Only the H60B0 has a ripple flow rate, and only over LAN

@@ -351,12 +351,10 @@ impl PacketManager {
         // packet, sent over IoT ptReal, is the only way to control them.
         // The H1250 Ceiling Light Pro behaves the same and reports the same
         // `aa 30` status (fleshinachair/govee2mqtt-revived#16).
-        // The H60A1 is untried (fleshinachair/govee2mqtt-revived#51). Notes on
-        // Govee's app (github.com/ternarybits/govee-ble-local) put it in one
-        // family with these two. How it reports its parts is not clear from
-        // them, so its `aa 30` is not decoded.
+        // Not the H60A1: it belongs to the same family in Govee's app, but
+        // ignored this packet (fleshinachair/govee2mqtt-revived#51).
         all_codecs.push(packet!(
-            &["H1270", "H1250", "H60A1"],
+            &["H1270", "H1250"],
             SetElementToggle,
             SetElementToggle,
             0x33,
@@ -2951,24 +2949,6 @@ mod test {
         };
         assert_eq!(encode(0, true), vec!["MzAAAQAAAAAAAAAAAAAAAAAAAAI="]);
         assert_eq!(encode(1, true), vec!["MzABAQAAAAAAAAAAAAAAAAAAAAM="]);
-
-        // The H60A1 is sent the same. What it reports is left alone.
-        assert_eq!(
-            Base64HexBytes::encode_for_sku(
-                "H60A1",
-                &SetElementToggle {
-                    element: 1,
-                    on: true
-                }
-            )
-            .unwrap()
-            .base64(),
-            encode(1, true)
-        );
-        assert!(matches!(
-            Base64HexBytes::with_bytes(vec![0xaa, 0x30, 0x01, 0x00]).decode_for_sku("H60A1"),
-            GoveeBlePacket::Generic(_)
-        ));
 
         // ...and the status reply the device sends back, main on / halo off.
         // with_bytes fills in the padding and checksum for us.

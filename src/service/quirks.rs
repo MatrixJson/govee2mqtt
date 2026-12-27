@@ -442,17 +442,6 @@ pub fn sku_has_screen_sync_modes(sku: &str) -> bool {
     SCREEN_SYNC_SKUS.contains(&sku)
 }
 
-/// Lamps whose panel and ring may be switched separately like those of an
-/// H1270, but on which nobody has tried it. Once an owner has, move the model
-/// to where it is confirmed, or take it out.
-const UNTRIED_ELEMENT_SWITCH_SKUS: &[&str] = &["H60A1"];
-
-/// True if this SKU gets experimental switches for its panel and its ring (see
-/// [`UNTRIED_ELEMENT_SWITCH_SKUS`])
-pub fn sku_has_untried_element_switches(sku: &str) -> bool {
-    UNTRIED_ELEMENT_SWITCH_SKUS.contains(&sku)
-}
-
 fn load_quirks() -> HashMap<String, Quirk> {
     quirk_table()
         .into_iter()

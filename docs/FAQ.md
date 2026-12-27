@@ -138,14 +138,19 @@ you use one.
 
 ### The panel and the ring of the H60A1
 
-The H60A1 gets two switches, **Main Panel (experimental)** and **Ring
-(experimental)**, once your Govee account is signed in: their commands only go
-through that. Govee's API key service has no control for the panel, and the 13
-segments are all slices of the ring.
+One owner found that the lamp has two modes, and that the Govee app says so
+itself (fleshinachair/govee2mqtt-revived#51):
 
-They start **disabled** as well. **Nobody has tried them yet:** the commands are
-the ones that work on the H1250 and H1270, which belong to the same family. The
-switches show what you last asked for, not what the lamp reports.
+* **A colour** lights the panel and the ring together, in the same colour.
+* **A white temperature** lights the white panel alone.
+
+So the white panel and the ring cannot be on together. To light both with
+something close to white, choose a warm white with the **colour** picker instead
+of the temperature slider. The 13 segments are all slices of the ring.
+
+Pre-releases 86 and 87 had two experimental switches for the panel and the ring.
+They did nothing on this lamp and are gone. If Home Assistant still lists them,
+you can delete them there.
 
 ### The Vibrant effect of the H16B0
 
