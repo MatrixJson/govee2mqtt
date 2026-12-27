@@ -416,6 +416,14 @@ impl BreakerCore {
         }
     }
 
+    /// Whether the device went silent and has not answered since. Asking
+    /// takes no probe slot.
+    pub fn is_open(&self, ip: IpAddr) -> bool {
+        self.by_ip
+            .get(&ip)
+            .is_some_and(|entry| !matches!(entry.state, BreakerState::Closed))
+    }
+
     /// A real devStatus reply: the device is fully back. Clears the
     /// failure count and any open state.
     pub fn on_success(&mut self, ip: IpAddr) {
@@ -1008,6 +1016,30 @@ impl Client {
         Ok((Self { inner }, rx))
     }
 
+    /// A client that does not listen on port 4002, which only one test at a
+    /// time could do. It hears what [`Self::hear_for_test`] is given.
+    #[cfg(test)]
+    pub(crate) fn for_test(query_policy: LanQueryPolicy) -> Self {
+        Self {
+            inner: Arc::new(ClientInner::new(&DiscoOptions {
+                query_policy,
+                ..DiscoOptions::default()
+            })),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn hear_for_test(&self, addr: IpAddr, status: DeviceStatus) {
+        for listener in self.inner.mux.lock().await.iter() {
+            if listener.addr == addr {
+                listener
+                    .tx
+                    .try_send(Response::DevStatus(status.clone()))
+                    .ok();
+            }
+        }
+    }
+
     async fn add_listener(&self, addr: IpAddr) -> anyhow::Result<Receiver<Response>> {
         let (tx, rx) = channel(1);
         let mut mux = self.inner.mux.lock().await;
@@ -1048,7 +1080,22 @@ impl Client {
     /// retry schedule) so HA gets a state echo after a LAN command,
     /// but its outcome still feeds the circuit breaker.
     pub async fn query_status(&self, device: &LanDevice) -> anyhow::Result<DeviceStatus> {
-        self.query_status_impl(device).await
+        self.query_status_impl(device, self.inner.query_policy.schedule())
+            .await
+    }
+
+    /// Whether the device has missed enough status queries for its circuit
+    /// breaker to open, and has not answered one since
+    pub fn has_gone_silent(&self, device: &LanDevice) -> bool {
+        self.inner.breaker_lock().is_open(device.ip)
+    }
+
+    /// Query device status with a single, short attempt. For a device that
+    /// has gone silent, when there is another way to reach it.
+    pub async fn query_status_once(&self, device: &LanDevice) -> anyhow::Result<DeviceStatus> {
+        let mut schedule = self.inner.query_policy.schedule();
+        schedule.truncate(1);
+        self.query_status_impl(device, schedule).await
     }
 
     /// Query device status, but refuse without sending a packet while
@@ -1064,12 +1111,17 @@ impl Client {
                 device.ip
             );
         }
-        self.query_status_impl(device).await
+        self.query_status_impl(device, self.inner.query_policy.schedule())
+            .await
     }
 
-    async fn query_status_impl(&self, device: &LanDevice) -> anyhow::Result<DeviceStatus> {
+    async fn query_status_impl(
+        &self,
+        device: &LanDevice,
+        schedule: Vec<Duration>,
+    ) -> anyhow::Result<DeviceStatus> {
         let mut rx = self.add_listener(device.ip).await?;
-        for wait in self.inner.query_policy.schedule() {
+        for wait in schedule {
             log::trace!("query status of {}", device.ip);
             if let Err(err) = device.send_request(Request::DevStatus {}).await {
                 // A send error (e.g. a queued ICMP host-unreachable

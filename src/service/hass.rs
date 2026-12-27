@@ -1400,7 +1400,8 @@ async fn ramp_brightness(
 
     let started = tokio::time::Instant::now();
     let mut last_sent = None;
-    for (step, value) in values {
+    let last_step = values.len().saturating_sub(1);
+    for (index, (step, value)) in values.into_iter().enumerate() {
         if interval > Duration::ZERO {
             tokio::time::sleep_until(ramp_step_due(started, interval, step, last_sent)).await;
         }
@@ -1411,10 +1412,14 @@ async fn ramp_brightness(
         }
         let current = state.device_by_id(&device.id).await;
         last_sent = Some(tokio::time::Instant::now());
-        let result = state
-            .device_set_brightness(current.as_ref().unwrap_or(&device), value)
-            .await;
-        carry_on_if_unconfirmed(result, &device, "a fade step")?;
+        let device = current.as_ref().unwrap_or(&device);
+        // Only where the fade ends has to arrive, even through the cloud
+        let result = if index == last_step {
+            state.device_set_brightness(device, value).await
+        } else {
+            state.device_set_fade_step(device, value).await
+        };
+        carry_on_if_unconfirmed(result, device, "a fade step")?;
     }
     Ok(())
 }
@@ -1589,7 +1594,7 @@ async fn run_light_command(
                 .unwrap_or(1);
             // Start dim, so that a colour change cannot flash a light that
             // was off at its previous brightness.
-            let started = state.device_set_brightness(device, from).await;
+            let started = state.device_set_fade_step(device, from).await;
             carry_on_if_unconfirmed(started, device, "the start of a fade")
                 .context("mqtt_light_command: state.device_set_brightness")?;
             if brightness_first {

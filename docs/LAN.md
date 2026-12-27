@@ -72,6 +72,13 @@ For those who want the full picture:
   suspended. See
   [Configuration → Polling behavior on congested networks](CONFIG.md#polling-behavior-on-congested-networks)
   for tuning.
+- If a device gives no answer to a power, brightness, color, or color
+  temperature command, the bridge sends the same command through AWS IoT or
+  the Platform API, whichever it can use for that device. That happens after
+  about 2.5 seconds with the default retry schedule, or after a third of a
+  second once the circuit breaker has suspended the device. It needs a Govee account
+  or an API key, and the device still has to reach the internet. The steps of
+  a fade stay on the LAN, except the last one.
 - **Unacknowledged `ptReal` writes (e.g. H2800 zones, gradient, hardware and
   motion settings):** Govee's LAN protocol has no acknowledgement or readback
   for these `ptReal` registers. When written over LAN, the bridge records the
