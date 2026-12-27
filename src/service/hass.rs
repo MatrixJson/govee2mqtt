@@ -28,6 +28,7 @@ use crate::service::coordinator::Coordinator;
 use crate::service::device::{
     Device as ServiceDevice, DeviceState, EnergyCounterState, SegmentWake,
 };
+use crate::service::mqtt_connect::{connect_to_broker, BrokerConnect, ConnectTiming};
 use crate::service::platform_mqtt::{classify_ca, system_ca_location, CaLocation};
 use crate::service::quirks::Quirk;
 use crate::service::segment_batch::SegmentWish;
@@ -2186,12 +2187,6 @@ pub async fn spawn_hass_integration(
     state: StateHandle,
     args: &HassArguments,
 ) -> anyhow::Result<()> {
-    let client = Client::with_id(
-        // Some brokers reject a "/" in a client id
-        &format!("govee2mqtt-{}", uuid::Uuid::new_v4().simple()),
-        true,
-    )?;
-
     state.set_temperature_scale(args.temperature_scale()?).await;
 
     let mqtt_host = args.mqtt_host()?;
@@ -2199,58 +2194,30 @@ pub async fn spawn_hass_integration(
     let mqtt_password = args.mqtt_password()?;
     let mqtt_port = args.mqtt_port()?;
 
-    client.set_last_will(availability_topic(), "offline", QoS::AtMostOnce, false)?;
-
     if mqtt_username.is_some() != mqtt_password.is_some() {
         log::error!(
             "MQTT username and password either both need to be set, or both need to be unset"
         );
     }
-    client.set_username_and_password(mqtt_username.as_deref(), mqtt_password.as_deref())?;
 
-    if let Some(ca) = args.mqtt_tls_ca()? {
-        ca.configure(&client)?;
+    let tls_ca = args.mqtt_tls_ca()?;
+    if let Some(ca) = &tls_ca {
         log::info!("Using TLS for the mqtt broker, trusting {ca:?}");
     }
 
-    let mut connected = false;
-    for _ in 0..30 {
-        log::info!("Attempting connection to mqtt broker {mqtt_host}:{mqtt_port}...");
-        match tokio::time::timeout(
-            Duration::from_secs(125),
-            client.connect(
-                &mqtt_host,
-                mqtt_port.into(),
-                Duration::from_secs(120),
-                args.mqtt_bind_address.as_deref(),
-            ),
-        )
-        .await
-        {
-            Ok(Ok(status)) => {
-                log::info!("Connected to mqtt broker {mqtt_host}:{mqtt_port}, status={status}");
-                connected = true;
-                break;
-            }
-            Ok(Err(err)) => {
-                log::error!("Failed to connect to mqtt broker {mqtt_host}:{mqtt_port}: {err:#}");
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-            Err(_) => {
-                log::error!("Failed to connect to mqtt broker {mqtt_host}:{mqtt_port}: Tokio timeout reached");
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        }
-    }
-
-    anyhow::ensure!(
-        connected,
-        "Failed to connect to mqtt broker after several attempts"
-    );
-
-    let subscriber = client
-        .subscriber()
-        .context("the mqtt subscriber was already taken")?;
+    let (client, subscriber) = connect_to_broker(&BrokerConnect {
+        host: &mqtt_host,
+        port: mqtt_port,
+        username: mqtt_username.as_deref(),
+        password: mqtt_password.as_deref(),
+        tls_ca: tls_ca.as_ref(),
+        bind_address: args.mqtt_bind_address.as_deref(),
+        // Some brokers reject a "/" in a client id
+        client_id: &format!("govee2mqtt-{}", uuid::Uuid::new_v4().simple()),
+        will_topic: &availability_topic(),
+        timing: ConnectTiming::default(),
+    })
+    .await?;
 
     state
         .set_hass_client(HassClient {
