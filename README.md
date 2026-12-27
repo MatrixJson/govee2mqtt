@@ -162,7 +162,8 @@ To go back, stop this add-on and start the old one.
 
 * [Installing the HASS Add-On](docs/ADDON.md) - for HAOS and Supervised HASS users
 * [Running it in Docker](docs/DOCKER.md)
-* [Configuration](docs/CONFIG.md)
+* [Configuration](docs/CONFIG.md), and
+  [which setting fixes which problem](docs/CONFIG.md#which-setting-do-i-need)
 * [MQTT topics](docs/MQTT_TOPICS.md)
 
 ## Have a question?

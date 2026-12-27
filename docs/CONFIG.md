@@ -11,6 +11,26 @@ There are three ways to configure Govee2MQTT, depending on how you installed it:
 If you installed Govee2MQTT as a **Home Assistant app**, use the **App Config** column.
 If you're running in **Docker**, use the **ENV** column.
 
+## Which setting do I need?
+
+In the Home Assistant app, turn on **Show unused optional configuration
+options** to see them all. The names are those of the **App Config** column.
+
+|Problem|Setting|
+|---|---|
+|A light does not react at times, or not at all|[`repeat_missed_commands`, `no_iot_control`](#lights-that-ignore-commands)|
+|Lights on your network are not found|[`broadcast_all`, `scan`](#lan-api-control)|
+|Lights are slow or drop out on a busy network|[`lan_query_attempts` and others](#polling-behavior-on-congested-networks)|
+|A light shows the wrong number of segments|[`segment_counts`](#wrong-number-of-segments)|
+|Scenes are slow or fail|[`prefer_lan_scenes`](#scenes-over-the-lan-first), [`lan_scenes_only`](#scenes-over-the-lan-only)|
+|You want the scenes of another model|[`extra_scene_models`](#scenes-from-other-models)|
+|Google Home chokes on long effect lists|[`disable_effects`, `allowed_effects`](#effects-scenes)|
+|A light without power still looks available|[`offline_unavailable`, `lan_offline_unavailable`](#offline-devices)|
+|A light shows as off although its state is not known|[`show_unknown`](#unknown-states)|
+|Old devices or groups keep coming back|[`ignore_devices`](#ignoring-devices)|
+|Sensors update too slowly|[`sensor_poll_interval`](#sensor-reading-interval)|
+|Something else uses port 8056|[`http_port`](#http-configuration)|
+
 ## Govee Credentials
 
 Govee2MQTT can run without any Govee credentials, but it will only discover

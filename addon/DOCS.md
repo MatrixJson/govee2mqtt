@@ -20,7 +20,9 @@ report problems in
 4. Start it and check the **Log** tab.
 
 Every setting is described in the
-[configuration reference](https://github.com/fleshinachair/govee2mqtt-revived/blob/main/docs/CONFIG.md).
+[configuration reference](https://github.com/fleshinachair/govee2mqtt-revived/blob/main/docs/CONFIG.md),
+which starts with
+[the setting for each problem](https://github.com/fleshinachair/govee2mqtt-revived/blob/main/docs/CONFIG.md#which-setting-do-i-need).
 
 ## Migrating from `wez/govee2mqtt` (Zero Entity Loss)
 
