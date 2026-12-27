@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): eighty-seventh pre-release
+# Govee to MQTT (Revived): eighty-eighth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -30,6 +30,25 @@ cannot recover by itself, and relies on being restarted.
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
 
+## New since the eighty-seventh pre-release
+
+* **Docker: the standalone image has a health check.** `docker ps` now shows
+  whether the bridge works, without any setup. It turns `unhealthy` when the bridge
+  does not answer or has lost the MQTT broker. The check is a new command,
+  `govee health`, and `/api/health` tells other monitors the same. Asked for by
+  magdalar (#84). See [the health check](docs/DOCKER.md#health-check). **If you set
+  the web page's port with `--http-port`** instead of `HTTP_PORT`, the check has to
+  be told as well, or it shows `unhealthy` although all is well. The add-on does
+  not change.
+* **H60A1: the two experimental switches are gone.** konigjanos tried **Main Panel**
+  and **Ring**, and they did nothing. They also found the Govee app saying that a
+  colour lights the panel and the ring, and a white temperature the panel alone. A
+  warm white picked as a colour lights both (#51). See
+  [the FAQ](docs/FAQ.md#the-panel-and-the-ring-of-the-h60a1).
+
+**The health check passes its automated tests, but has not been tried in a real
+container setup yet.**
+
 ## New since the eighty-sixth pre-release
 
 * **Extra switches no longer flip back.** This goes for oscillation, a gradient, a
@@ -52,7 +71,8 @@ Unless you turn that on, the main power, brightness and colour work as before.
 
 * **H60A1: experimental switches for the panel and the ring.** Govee's API key
   service cannot light both at once, and konigjanos found that all 13 segments are
-  slices of the ring (#51). The bridge now offers **Main Panel (experimental)** and
+  slices of the ring (#51). (Taken out again in the eighty-eighth: they did
+  nothing.) The bridge now offers **Main Panel (experimental)** and
   **Ring (experimental)**, which send what works on the H1250 and H1270. **Nobody has
   tried this on an H60A1 yet.** They need your Govee account signed in, and start
   disabled: enable them on the lamp's page in Home Assistant. See

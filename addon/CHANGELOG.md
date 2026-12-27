@@ -1,5 +1,12 @@
 # Changelog
 
+## Eighty-eighth pre-release
+
+- H60A1: the two experimental switches for the panel and the ring are gone, as they did nothing on the lamp. The FAQ explains how to light both
+- Nothing else changes for the add-on. The Docker image gets a health check
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Eighty-seventh pre-release
 
 - Extra switches, such as oscillation or a ring light, no longer flip back when a late report comes in

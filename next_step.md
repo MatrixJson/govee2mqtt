@@ -37,7 +37,16 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: eighty-seventh pre-release
+## Status: eighty-eighth pre-release
+
+On 2026-12-27: a health check for the standalone image
+(fleshinachair/govee2mqtt-revived#84): `govee health` asks `/api/health`
+(`service/health.rs`). The H60A1 switches of the eighty-sixth are out again: they
+did nothing on the owner's lamp (fleshinachair/govee2mqtt-revived#51).
+
+---
+
+## Earlier status: eighty-seventh pre-release
 
 On 2026-12-24: `service/toggle_requests.rs`, one rule for every switch but the main
 power: what was asked for is shown until the device confirms it, or for 25 s if it

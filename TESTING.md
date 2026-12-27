@@ -66,18 +66,18 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the eighty-eighth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| The standalone Docker image | Run `docker ps` a few minutes after the start, then stop your MQTT broker for two minutes | Whether it says `healthy`, then `unhealthy`, then `healthy` again |
+
 New in the eighty-seventh pre-release:
 
 | You have | Try | Tell us |
 |---|---|---|
 | A device with switches besides Power Switch, such as a fan's oscillation | Switch one on and off in Home Assistant, then in the Govee app or on the device | Whether the switch stays where you put it, and follows a change made elsewhere |
 | A light that shows "off" while it is on | Check your automations, turn on **Show Unknown States** and restart | Whether it now shows two buttons, and whether they work |
-
-New in the eighty-sixth pre-release:
-
-| You have | Try | Tell us |
-|---|---|---|
-| An H60A1 with your Govee account signed in | Enable **Main Panel (experimental)** and **Ring (experimental)** on the lamp's page in Home Assistant. With the lamp on, switch each on and off, then both on | What the panel and the ring did each time, and whether both can be lit together |
 
 New in the eighty-fifth pre-release:
 
