@@ -892,59 +892,52 @@ impl State {
         Ok(false)
     }
 
-    async fn poll_lan_api<F: Fn(&LanDeviceStatus) -> bool>(
+    /// Sends a command over the LAN and waits until the lamp's status agrees,
+    /// see `confirm_lan_command`
+    async fn send_lan_command(
         self: &Arc<Self>,
         device: &LanDevice,
-        acceptor: F,
+        command: LanCommand,
     ) -> anyhow::Result<()> {
-        self.poll_lan_api_resending(device, None, acceptor).await
+        command.send(device).await?;
+        self.confirm_lan_command(device, command).await
     }
 
-    /// Switches a lamp on or off over LAN and waits until its status agrees,
-    /// sending again while it does not: a lost packet would leave it as it was
-    async fn send_lan_power(self: &Arc<Self>, device: &LanDevice, on: bool) -> anyhow::Result<()> {
-        device.send_turn(on).await?;
-        self.poll_lan_api_resending(device, Some(on), |status| status.on == on)
-            .await
-    }
-
-    /// Waits for a status that `acceptor` takes. With `turn`, the power
-    /// command was just sent and is repeated while the status disagrees
-    async fn poll_lan_api_resending<F: Fn(&LanDeviceStatus) -> bool>(
+    /// Waits until the lamp's status agrees with `command`, which was just
+    /// sent. While it does not, the command goes out again: a lost packet
+    /// would leave the lamp as it was.
+    async fn confirm_lan_command(
         self: &Arc<Self>,
         device: &LanDevice,
-        turn: Option<bool>,
-        acceptor: F,
+        command: LanCommand,
     ) -> anyhow::Result<()> {
-        match self.get_lan_client().await {
-            Some(client) => {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                let mut sends = 1;
-                let mut sent = Instant::now();
-                while Instant::now() <= deadline {
-                    let status = client.query_status(device).await?;
-                    let accepted = (acceptor)(&status);
-                    self.device_mut(&device.sku, &device.device)
-                        .await
-                        .set_lan_device_status(status);
-                    if accepted {
-                        break;
-                    }
-                    if let Some(on) = turn {
-                        if power_resend_due(sends, sent.elapsed()) {
-                            log::info!("{device:?} has not taken the power command; sending again");
-                            device.send_turn(on).await?;
-                            sends += 1;
-                            sent = Instant::now();
-                        }
-                    }
-                    sleep(Duration::from_millis(100)).await;
-                }
-                self.notify_of_state_change(&device.device).await?;
-                Ok(())
+        let Some(client) = self.get_lan_client().await else {
+            anyhow::bail!("LAN control unavailable: no LAN client connected");
+        };
+        let first_sent = Instant::now();
+        let deadline = first_sent + Duration::from_secs(5);
+        let mut sends = 1;
+        let mut sent = first_sent;
+        while Instant::now() <= deadline {
+            let status = client.query_status(device).await?;
+            let is_confirmed = command.is_confirmed_by(&status, first_sent.elapsed());
+            let is_due = command.resend_due(sends, sent.elapsed(), status.on);
+            self.device_mut(&device.sku, &device.device)
+                .await
+                .set_lan_device_status(status);
+            if is_confirmed {
+                break;
             }
-            None => anyhow::bail!("LAN control unavailable: no LAN client connected"),
+            if is_due {
+                log::info!("{device:?} has not taken {command:?}; sending it again");
+                command.send(device).await?;
+                sends += 1;
+                sent = Instant::now();
+            }
+            sleep(Duration::from_millis(100)).await;
         }
+        self.notify_of_state_change(&device.device).await?;
+        Ok(())
     }
 
     pub async fn device_control<V: Into<JsonValue>>(
@@ -996,7 +989,8 @@ impl State {
             log::info!("Using LAN API to set {device} light power state");
             self.note_command(device, Route::Lan, Setting::Power(on))
                 .await;
-            self.send_lan_power(lan_dev, on).await?;
+            self.send_lan_command(lan_dev, LanCommand::Power(on))
+                .await?;
             return Ok(());
         }
 
@@ -1102,7 +1096,8 @@ impl State {
             log::info!("Using LAN API to set {device} power state");
             self.note_command(device, Route::Lan, Setting::Power(on))
                 .await;
-            self.send_lan_power(lan_dev, on).await?;
+            self.send_lan_command(lan_dev, LanCommand::Power(on))
+                .await?;
             return Ok(());
         }
 
@@ -1216,12 +1211,8 @@ impl State {
             log::info!("Using LAN API to set {device} brightness");
             self.note_command(device, Route::Lan, Setting::Brightness(percent))
                 .await;
-            lan_dev.send_brightness(percent).await?;
-            let sent = Instant::now();
-            self.poll_lan_api(lan_dev, |status| {
-                reads_back(status.brightness.into(), percent.into(), 1, sent.elapsed())
-            })
-            .await?;
+            self.send_lan_command(lan_dev, LanCommand::Brightness(percent))
+                .await?;
             return Ok(());
         }
 
@@ -1263,9 +1254,10 @@ impl State {
         self.forget_wide_segments(device).await;
         if let Some(lan_dev) = &device.lan_device {
             log::info!("Using LAN API to set {device} color temperature");
-            lan_dev.send_color_temperature_kelvin(kelvin).await?;
-            // Clear before polling: poll_lan_api emits the state notification, so the
-            // scene must already be cleared or HA briefly sees the new color + old scene.
+            let command = LanCommand::Kelvin(kelvin);
+            command.send(lan_dev).await?;
+            // Clear before confirming, which emits the state notification: the scene
+            // must already be cleared or HA briefly sees the new color + old scene.
             {
                 let mut canonical = self.device_mut(&device.sku, &device.id).await;
                 canonical.set_active_scene(None);
@@ -1278,11 +1270,7 @@ impl State {
                     canonical.set_lamp_part_state(slug, part_state);
                 }
             }
-            let sent = Instant::now();
-            self.poll_lan_api(lan_dev, |status| {
-                reads_back(status.color_temperature_kelvin, kelvin, 100, sent.elapsed())
-            })
-            .await?;
+            self.confirm_lan_command(lan_dev, command).await?;
             return Ok(());
         }
 
@@ -1683,7 +1671,7 @@ impl State {
     ) -> anyhow::Result<bool> {
         if let (Some(lan_dev), Some(client)) = (&device.lan_device, self.get_lan_client().await) {
             // Post-command confirmation poll: intentionally uses ungated
-            // `query_status` (same contract as `poll_lan_api`).
+            // `query_status` (same contract as `confirm_lan_command`).
             let status = client.query_status(lan_dev).await?;
             let settled = previous_brightness.is_none_or(|prev| status.brightness != prev);
             self.device_mut(&lan_dev.sku, &lan_dev.device)
@@ -2067,16 +2055,15 @@ impl State {
         self.forget_wide_segments(device).await;
 
         if let Some(lan_dev) = &device.lan_device {
-            let color = crate::lan_api::DeviceColor { r, g, b };
+            let command = LanCommand::Colour(DeviceColor { r, g, b });
             log::info!("Using LAN API to set {device} color");
-            lan_dev.send_color_rgb(color).await?;
-            // Clear before polling: poll_lan_api emits the state notification, so the
-            // scene must already be cleared or HA briefly sees the new color + old scene.
+            command.send(lan_dev).await?;
+            // Clear before confirming, which emits the state notification: the scene
+            // must already be cleared or HA briefly sees the new color + old scene.
             self.device_mut(&device.sku, &device.id)
                 .await
                 .set_active_scene(None);
-            self.poll_lan_api(lan_dev, |status| status.color == color)
-                .await?;
+            self.confirm_lan_command(lan_dev, command).await?;
             return Ok(());
         }
 
@@ -3640,14 +3627,58 @@ impl State {
 /// How long to hold out for the exact value before a near one will do
 const EXACT_READ_BACK: Duration = Duration::from_secs(1);
 
-/// How often a LAN power command is sent in all, while unconfirmed
-const LAN_POWER_SENDS: u32 = 3;
-/// How long the lamp gets to confirm one before the next
-const LAN_POWER_RESEND_AFTER: Duration = Duration::from_millis(1500);
+/// How long the lamp gets to confirm a LAN command before the next send
+const LAN_RESEND_AFTER: Duration = Duration::from_millis(1500);
 
-/// Whether an unconfirmed power command should go out again
-fn power_resend_due(sends: u32, waited: Duration) -> bool {
-    sends < LAN_POWER_SENDS && waited >= LAN_POWER_RESEND_AFTER
+/// A command for the whole lamp that its LAN status confirms
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LanCommand {
+    Power(bool),
+    Brightness(u8),
+    Kelvin(u32),
+    Colour(DeviceColor),
+}
+
+impl LanCommand {
+    async fn send(self, device: &LanDevice) -> anyhow::Result<()> {
+        match self {
+            Self::Power(on) => device.send_turn(on).await,
+            Self::Brightness(percent) => device.send_brightness(percent).await,
+            Self::Kelvin(kelvin) => device.send_color_temperature_kelvin(kelvin).await,
+            Self::Colour(color) => device.send_color_rgb(color).await,
+        }
+    }
+
+    fn is_confirmed_by(self, status: &LanDeviceStatus, waited: Duration) -> bool {
+        match self {
+            Self::Power(on) => status.on == on,
+            Self::Brightness(percent) => {
+                reads_back(status.brightness.into(), percent.into(), 1, waited)
+            }
+            Self::Kelvin(kelvin) => {
+                reads_back(status.color_temperature_kelvin, kelvin, 100, waited)
+            }
+            Self::Colour(color) => status.color == color,
+        }
+    }
+
+    /// How often it is sent in all, while unconfirmed. Some lamps never report
+    /// the exact colour or white they were given, so those get one more try.
+    fn sends(self) -> u32 {
+        match self {
+            Self::Power(_) => 3,
+            Self::Brightness(_) | Self::Kelvin(_) | Self::Colour(_) => 2,
+        }
+    }
+
+    /// Whether it should go out again. A lamp that is off is not given a
+    /// colour or brightness twice: somebody may have just switched it off, and
+    /// it could wake up.
+    fn resend_due(self, sends: u32, waited: Duration, lamp_is_on: bool) -> bool {
+        sends < self.sends()
+            && waited >= LAN_RESEND_AFTER
+            && (lamp_is_on || matches!(self, Self::Power(_)))
+    }
 }
 
 /// Whether a value read back from a device confirms the one that was sent.
@@ -4535,13 +4566,123 @@ mod tests {
     }
 
     #[test]
-    fn an_unconfirmed_power_command_is_sent_three_times_in_all() {
+    fn an_unconfirmed_lan_command_is_sent_again() {
         let soon = Duration::from_millis(1400);
         let later = Duration::from_millis(1500);
-        assert!(!power_resend_due(1, soon));
-        assert!(power_resend_due(1, later));
-        assert!(power_resend_due(2, later));
-        assert!(!power_resend_due(3, later));
+        let power = LanCommand::Power(true);
+        assert!(!power.resend_due(1, soon, false));
+        assert!(power.resend_due(1, later, false));
+        assert!(power.resend_due(2, later, false));
+        assert!(!power.resend_due(3, later, false));
+
+        for command in [
+            LanCommand::Brightness(40),
+            LanCommand::Kelvin(4000),
+            LanCommand::Colour(DeviceColor { r: 1, g: 2, b: 3 }),
+        ] {
+            assert!(!command.resend_due(1, soon, true));
+            assert!(command.resend_due(1, later, true));
+            assert!(!command.resend_due(1, later, false), "it may wake the lamp");
+            assert!(!command.resend_due(2, later, true));
+        }
+    }
+
+    type SeenCommands = Arc<std::sync::Mutex<Vec<(String, JsonValue)>>>;
+
+    /// A lamp on the loopback that is on and answers status queries. It takes
+    /// no notice of the first `missed` commands. Returns the commands it got.
+    async fn lan_lamp(
+        state: &StateHandle,
+        sku: &str,
+        id: &str,
+        firmware: &str,
+        mut missed: usize,
+    ) -> SeenCommands {
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket");
+        crate::lan_api::set_test_cmd_port(id, sock.local_addr().unwrap().port());
+        let client = LanClient::for_test();
+        state.set_lan_client(client.clone()).await;
+        state.device_mut(sku, id).await.set_lan_device(LanDevice {
+            ip: "127.0.0.1".parse().unwrap(),
+            device: id.to_string(),
+            sku: sku.to_string(),
+            ble_version_hard: String::new(),
+            ble_version_soft: String::new(),
+            wifi_version_hard: String::new(),
+            wifi_version_soft: firmware.to_string(),
+        });
+
+        let seen = SeenCommands::default();
+        let commands = seen.clone();
+        tokio::spawn(async move {
+            let mut shows = LanDeviceStatus {
+                on: true,
+                brightness: 100,
+                ..Default::default()
+            };
+            let mut buf = [0u8; 2048];
+            while let Ok((len, from)) = sock.recv_from(&mut buf).await {
+                let json: JsonValue = serde_json::from_slice(&buf[..len]).unwrap();
+                let command = json["msg"]["cmd"].as_str().unwrap().to_string();
+                let data = json["msg"]["data"].clone();
+                if command == "devStatus" {
+                    client.deliver_status(from.ip(), shows.clone()).await;
+                    continue;
+                }
+                commands
+                    .lock()
+                    .unwrap()
+                    .push((command.clone(), data.clone()));
+                if missed > 0 {
+                    missed -= 1;
+                    continue;
+                }
+                match command.as_str() {
+                    "turn" => shows.on = data["value"] == 1,
+                    "brightness" => shows.brightness = data["value"].as_u64().unwrap() as u8,
+                    "colorwc" => {
+                        shows.color = serde_json::from_value(data["color"].clone()).unwrap();
+                        shows.color_temperature_kelvin =
+                            data["colorTemInKelvin"].as_u64().unwrap() as u32;
+                    }
+                    other => panic!("unexpected {other}"),
+                }
+            }
+        });
+        seen
+    }
+
+    #[tokio::test]
+    async fn what_a_lamp_missed_over_the_lan_is_sent_again() {
+        const ID: &str = "H6:07:2M:IS:SE:D0:00:01";
+        let state: StateHandle = Arc::new(State::new());
+        let seen = lan_lamp(&state, "H6072", ID, "", 1).await;
+        let device = state.device_by_id(ID).await.unwrap();
+
+        // The first one is lost
+        state.device_set_color_rgb(&device, 1, 2, 3).await.unwrap();
+        let shown = state
+            .device_by_id(ID)
+            .await
+            .unwrap()
+            .device_state()
+            .unwrap();
+        assert_eq!(shown.color, DeviceColor { r: 1, g: 2, b: 3 });
+        let commands = std::mem::take(&mut *seen.lock().unwrap());
+        assert_eq!(commands.len(), 2, "{commands:?}");
+        assert_eq!(commands[0], commands[1]);
+
+        // These arrive, and go out once
+        state.device_set_brightness(&device, 40).await.unwrap();
+        state
+            .device_set_color_temperature(&device, 4000)
+            .await
+            .unwrap();
+        state.device_power_on(&device, false).await.unwrap();
+        let commands: Vec<String> = seen.lock().unwrap().iter().map(|c| c.0.clone()).collect();
+        assert_eq!(commands, ["brightness", "colorwc", "turn"]);
     }
 
     #[test]

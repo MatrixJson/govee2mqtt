@@ -1008,6 +1008,30 @@ impl Client {
         Ok((Self { inner }, rx))
     }
 
+    /// One without a socket, which gets its answers from `deliver_status`
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self {
+            inner: Arc::new(ClientInner::new(&DiscoOptions {
+                enable_multicast: false,
+                additional_addresses: vec![],
+                broadcast_all_interfaces: false,
+                global_broadcast: false,
+                query_policy: LanQueryPolicy::default(),
+                breaker: BreakerConfig::default(),
+            })),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn deliver_status(&self, from: IpAddr, status: DeviceStatus) {
+        let mut mux = self.inner.mux.lock().await;
+        mux.retain(|listener| !listener.tx.is_closed());
+        for listener in mux.iter().filter(|listener| listener.addr == from) {
+            let _ = listener.tx.try_send(Response::DevStatus(status.clone()));
+        }
+    }
+
     async fn add_listener(&self, addr: IpAddr) -> anyhow::Result<Receiver<Response>> {
         let (tx, rx) = channel(1);
         let mut mux = self.inner.mux.lock().await;
@@ -1146,7 +1170,7 @@ mod tests {
 
     #[test]
     fn schedule_budget_fits_under_confirm_poll_deadline() {
-        // poll_lan_api in state.rs loops on a 5s outer deadline;
+        // confirm_lan_command in state.rs loops on a 5s outer deadline;
         // a full retry cycle must fit inside it.
         let total: Duration = LanQueryPolicy::default().schedule().iter().sum();
         assert!(total < Duration::from_secs(5), "total {total:?}");
