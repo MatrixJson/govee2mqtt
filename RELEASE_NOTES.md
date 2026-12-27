@@ -45,6 +45,8 @@ References such as `wez#739` are issues and pull requests in
   colour lights the panel and the ring, and a white temperature the panel alone. A
   warm white picked as a colour lights both (#51). See
   [the FAQ](docs/FAQ.md#the-panel-and-the-ring-of-the-h60a1).
+* **Dropping one stored answer from Govee no longer loses another that is just being
+  saved.** Until now that cost an extra request, for example for a scene list.
 
 **The health check passes its automated tests, but has not been tried in a real
 container setup yet.**

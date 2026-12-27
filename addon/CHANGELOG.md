@@ -3,7 +3,8 @@
 ## Eighty-eighth pre-release
 
 - H60A1: the two experimental switches for the panel and the ring are gone, as they did nothing on the lamp. The FAQ explains how to light both
-- Nothing else changes for the add-on. The Docker image gets a health check
+- Dropping one stored answer from Govee no longer loses another that is just being saved
+- The standalone Docker image gets a health check. That does not concern the add-on
 
 Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
 
