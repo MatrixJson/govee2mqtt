@@ -213,6 +213,7 @@ once after 120 s when a sign-in failed right after a 2FA code was entered.
 | `src/service/device.rs` | `Device`: per-source info and state, capability decisions |
 | `src/service/quirks.rs` | Per-SKU overrides |
 | `src/service/hass.rs` | Local MQTT client, command router, HA registration |
+| `src/service/mqtt_connect.rs` | Connects to the local MQTT broker at start-up, with a new client for each attempt |
 | `src/service/iot.rs` | AWS IoT client and status subscriber |
 | `src/service/account_login.rs` | State of the account sign-in, and the hand-off of a 2FA code from the web page |
 | `src/service/command_check.rs` | Compares power and brightness commands with what the light reports next, and counts the result for the problem report |

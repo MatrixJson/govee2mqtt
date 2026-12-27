@@ -1,5 +1,14 @@
 # Changelog
 
+## Ninetieth pre-release
+
+- The bridge finds an MQTT broker that starts after it, for instance after a power cut
+- LAN control: a colour, white or brightness that a light missed is sent once more
+- H60A6: stays off again with firmware 1.00.48. On and off go through your Govee account or API key for that firmware
+- H7038, H702B and other lights with 17 to 32 segments: the far bulbs can be set one by one. Needs your Govee email and password
+
+Not tried on real devices with this bridge yet. Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Eighty-ninth pre-release
 
 - H7105 and H7107 tower fans: oscillation works. Needs your Govee email and password

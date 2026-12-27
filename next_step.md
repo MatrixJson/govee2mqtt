@@ -37,7 +37,22 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: eighty-ninth pre-release
+## Status: ninetieth pre-release
+
+On 2026-12-27: four fixes that hold for more than one model, from comparing with
+other Govee integrations. `service/mqtt_connect.rs` gives each connection attempt a
+client of its own (from govee2mqtt-extended). `LanCommand` in `state.rs` repeats any
+whole-lamp LAN command once the status disagrees. `quirks::restarts_on_lan_power`
+keeps power commands off the LAN for an H60A6 with the faulty firmware
+(wez/govee2mqtt#747). `Device::expected_wide_segments_from` sends segment 17 and up
+of any light with 17 to 32 listed segments as the app's own frame (wez/govee2mqtt#473
+and #701). The weekly issue now lists the other projects' fixes too.
+Proposed, not built: check that a light answered an account command, repeat it if
+not, then use the API key.
+
+---
+
+## Earlier status: eighty-ninth pre-release
 
 On 2026-12-27: five models from what other Govee integrations found out
 (lasswellt/govee-homeassistant, Kosztyk/govee_native, homebridge-govee).

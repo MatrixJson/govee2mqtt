@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): eighty-ninth pre-release
+# Govee to MQTT (Revived): ninetieth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,35 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the eighty-ninth pre-release
+
+Four fixes for things that owners and developers worked out in two other projects,
+[govee2mqtt-extended](https://github.com/florianhorner/govee2mqtt-extended) and
+[lasswellt/govee-homeassistant](https://github.com/lasswellt/govee-homeassistant).
+Thank you to both.
+
+* **The bridge finds an MQTT broker that starts after it**, for instance after a
+  power cut. The connection could get stuck after a first failed attempt, and then
+  it took up to an hour before the bridge gave up and was restarted (perhaps
+  wez#402). Found by cchip201 for govee2mqtt-extended.
+* **A colour, white or brightness that a light missed on the LAN is sent once
+  more.** Until now only on and off were repeated. This is for every light with LAN
+  control. A light that says it is off is left alone.
+* **Ceiling light H60A6: it stays off again with firmware 1.00.48** (wez#747). That
+  firmware restarts the light when it is switched over the LAN, and 20 seconds
+  later it is back on. For firmware 1.00.42 to 1.00.48, on and off now go through
+  your Govee account or API key. Everything else stays on the LAN. Govee's own fix
+  is firmware 1.00.49, which is switched over the LAN as before.
+* **String lights with more than 16 bulbs: the far ones can be set one by one.**
+  The last release did this for the H7026. Now it also covers the H7038, where an
+  owner has reached all 30 bulbs this way, and other lights for which Govee lists
+  17 to 32 segments, such as the H702B (wez#473) and perhaps the H705D (wez#701).
+  **Nobody has tried it on those yet.** Needs your Govee email and password; without
+  them those lights work as before. The far bulbs have no brightness of their own,
+  so the bridge darkens their colour.
+
+**None of this has been tried on a real device with this bridge yet.**
 
 ## New since the eighty-eighth pre-release
 

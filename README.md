@@ -222,8 +222,9 @@ Fixes adapted from other forks of wez/govee2mqtt:
 Found out in other Govee integrations, and written anew here:
 
 * [lasswellt/govee-homeassistant](https://github.com/lasswellt/govee-homeassistant)
-  and the owners who tested there: H7107 oscillation, single bulbs of the H7026,
-  music styles of the H6022 and H612F, and the segments of the H7076
+  and the owners who tested there: H7107 oscillation, single bulbs of the H7026 and
+  H7038, music styles of the H6022 and H612F, the segments of the H7076, and the
+  firmware fault of the H60A6
 * [Kosztyk/govee_native](https://github.com/Kosztyk/govee_native): the display light
   of the H7124
 * [homebridge-govee](https://github.com/bwp91/homebridge-govee/): H7105 oscillation
@@ -278,6 +279,8 @@ Authors of open upstream pull requests applied here:
 
 Others whose work arrived through `govee2mqtt-extended`:
 
+* [cchip201](https://github.com/cchip201): finding an MQTT broker that starts late,
+  H605C video mode and H7180 rice cooker sensors
 * [Paulo Silveira](https://github.com/peas): IoT work mode and LAN music
   palettes
 * [jasonjrowe](https://github.com/jasonjrowe): lights without color modes

@@ -66,6 +66,15 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the ninetieth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| Your own MQTT broker | Stop it, restart the bridge, and start the broker a minute later | Whether the bridge connects within a minute |
+| A light on the LAN that sometimes misses a colour | Change its colour a few times, also right after switching it on | Whether it still misses one. The log says `sending it again` when it was repeated |
+| An H60A6 with firmware 1.00.48 | Switch it off, and wait a minute | Whether it stays off, and Home Assistant shows it as off |
+| An H7038, H702B, H705D or another light with 17 to 32 segments, and your Govee account signed in | A colour for segments 16, 17 and the last one, then a brightness for one of them | Whether only that bulb changes |
+
 New in the eighty-ninth pre-release. All but the H7076 need your Govee account
 signed in; for the H7026, H6022 and H612F, LAN control will do as well:
 

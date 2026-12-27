@@ -65,8 +65,10 @@ start of the report and the latest replies, and were not reproduced.
 | How often sensors are read (new setting) | [#672](https://github.com/wez/govee2mqtt/issues/672) |
 | Models added or read in the right unit: H604A, H600A, H61E6, H713C | [#136](https://github.com/wez/govee2mqtt/issues/136), [#191](https://github.com/wez/govee2mqtt/issues/191), [#307](https://github.com/wez/govee2mqtt/issues/307), [#515](https://github.com/wez/govee2mqtt/issues/515), [#740](https://github.com/wez/govee2mqtt/issues/740) |
 | Oscillation on the H7105 and H7107 tower fans (needs the Govee account) | [#709](https://github.com/wez/govee2mqtt/issues/709) |
-| Bulbs 17 to 30 of an H7026 colouring the whole string | [#733](https://github.com/wez/govee2mqtt/issues/733) |
+| Bulbs from the 17th on that do nothing or colour the whole string (needs the Govee account) | [#473](https://github.com/wez/govee2mqtt/issues/473), [#701](https://github.com/wez/govee2mqtt/issues/701), [#733](https://github.com/wez/govee2mqtt/issues/733) |
+| H60A6 coming back on after it was switched off, with firmware 1.00.48 | [#747](https://github.com/wez/govee2mqtt/issues/747) |
 | Music mode leaving an H6022 dark | [#442](https://github.com/wez/govee2mqtt/issues/442) |
+| No connection when the MQTT broker starts after the bridge, as after a power cut | [#402](https://github.com/wez/govee2mqtt/issues/402) |
 | TLS to the MQTT broker (new settings) | [#257](https://github.com/wez/govee2mqtt/issues/257) |
 | MQTT topics, now [documented](MQTT_TOPICS.md) | [#102](https://github.com/wez/govee2mqtt/issues/102) |
 | Deleted devices coming back (new setting to ignore them) | [#333](https://github.com/wez/govee2mqtt/issues/333), [#436](https://github.com/wez/govee2mqtt/issues/436), [#721](https://github.com/wez/govee2mqtt/issues/721) |
@@ -85,7 +87,7 @@ cause the report describes.
 | Air purifier readings missing | [#369](https://github.com/wez/govee2mqtt/issues/369), [#667](https://github.com/wez/govee2mqtt/issues/667) |
 | State does not update after a command | [#508](https://github.com/wez/govee2mqtt/issues/508) |
 | Slow cloud control | [#623](https://github.com/wez/govee2mqtt/issues/623) |
-| Broker "not specified" or unavailable at boot | [#142](https://github.com/wez/govee2mqtt/issues/142), [#402](https://github.com/wez/govee2mqtt/issues/402), [#408](https://github.com/wez/govee2mqtt/issues/408), [#486](https://github.com/wez/govee2mqtt/issues/486), [#631](https://github.com/wez/govee2mqtt/issues/631) |
+| Broker "not specified" or unavailable at boot | [#142](https://github.com/wez/govee2mqtt/issues/142), [#408](https://github.com/wez/govee2mqtt/issues/408), [#486](https://github.com/wez/govee2mqtt/issues/486), [#631](https://github.com/wez/govee2mqtt/issues/631) |
 | IoT connection problems | [#696](https://github.com/wez/govee2mqtt/issues/696) |
 | Segments missing, slow or not responding | [#105](https://github.com/wez/govee2mqtt/issues/105), [#117](https://github.com/wez/govee2mqtt/issues/117), [#207](https://github.com/wez/govee2mqtt/issues/207), [#260](https://github.com/wez/govee2mqtt/issues/260), [#399](https://github.com/wez/govee2mqtt/issues/399), [#400](https://github.com/wez/govee2mqtt/issues/400), [#477](https://github.com/wez/govee2mqtt/issues/477), [#706](https://github.com/wez/govee2mqtt/issues/706), [#744](https://github.com/wez/govee2mqtt/issues/744) |
 | Parts of one light cannot be controlled separately (on an H60A1, switches for the panel and the ring did nothing) | [#327](https://github.com/wez/govee2mqtt/issues/327), [#533](https://github.com/wez/govee2mqtt/issues/533), [#493](https://github.com/wez/govee2mqtt/issues/493) |
@@ -109,7 +111,6 @@ has not been proven.
 
 | Problem | Issues |
 |---|---|
-| Segments that do not respond, or change the whole light | [#473](https://github.com/wez/govee2mqtt/issues/473), [#701](https://github.com/wez/govee2mqtt/issues/701) |
 | Multi-outlet plugs appear as one switch | [#65](https://github.com/wez/govee2mqtt/issues/65), [#332](https://github.com/wez/govee2mqtt/issues/332), [#443](https://github.com/wez/govee2mqtt/issues/443) |
 | Tap-to-Run listed but does nothing useful | [#406](https://github.com/wez/govee2mqtt/issues/406), [#523](https://github.com/wez/govee2mqtt/issues/523), [#635](https://github.com/wez/govee2mqtt/issues/635) |
 | Govee refuses some scenes | [#582](https://github.com/wez/govee2mqtt/issues/582), [#596](https://github.com/wez/govee2mqtt/issues/596) |
@@ -145,7 +146,7 @@ has not been proven.
 |---|---|
 | Govee's service | [#35](https://github.com/wez/govee2mqtt/issues/35), [#40](https://github.com/wez/govee2mqtt/issues/40), [#49](https://github.com/wez/govee2mqtt/issues/49), [#79](https://github.com/wez/govee2mqtt/issues/79), [#96](https://github.com/wez/govee2mqtt/issues/96), [#112](https://github.com/wez/govee2mqtt/issues/112), [#178](https://github.com/wez/govee2mqtt/issues/178), [#239](https://github.com/wez/govee2mqtt/issues/239), [#245](https://github.com/wez/govee2mqtt/issues/245), [#249](https://github.com/wez/govee2mqtt/issues/249), [#316](https://github.com/wez/govee2mqtt/issues/316), [#346](https://github.com/wez/govee2mqtt/issues/346) |
 | Govee's API or the device itself | [#53](https://github.com/wez/govee2mqtt/issues/53), [#62](https://github.com/wez/govee2mqtt/issues/62), [#153](https://github.com/wez/govee2mqtt/issues/153), [#202](https://github.com/wez/govee2mqtt/issues/202) |
-| Device firmware | [#747](https://github.com/wez/govee2mqtt/issues/747), [#750](https://github.com/wez/govee2mqtt/issues/750) |
+| Device firmware | [#750](https://github.com/wez/govee2mqtt/issues/750) |
 | The user's network or broker | [#175](https://github.com/wez/govee2mqtt/issues/175), [#251](https://github.com/wez/govee2mqtt/issues/251), [#360](https://github.com/wez/govee2mqtt/issues/360), [#593](https://github.com/wez/govee2mqtt/issues/593) |
 | Home Assistant dropped the platform | [#517](https://github.com/wez/govee2mqtt/issues/517) |
 | Needs Bluetooth, which the bridge does not have | [#61](https://github.com/wez/govee2mqtt/issues/61), [#99](https://github.com/wez/govee2mqtt/issues/99), [#118](https://github.com/wez/govee2mqtt/issues/118), [#220](https://github.com/wez/govee2mqtt/issues/220), [#296](https://github.com/wez/govee2mqtt/issues/296), [#560](https://github.com/wez/govee2mqtt/issues/560), [#569](https://github.com/wez/govee2mqtt/issues/569), [#630](https://github.com/wez/govee2mqtt/issues/630) |
