@@ -5,6 +5,13 @@ own entries below are maintained by hand, because its add-on versions are
 pinned in `addon/config.yaml` rather than tagged, and git-cliff sections the
 changelog by tag.
 
+## [2026.12.26.2] - 2026-12-26
+
+### 🚀 Features
+
+- A light that doesn't answer over the home network now gets its command
+  through Govee's cloud instead of missing it. It still needs working Wi-Fi.
+
 ## [2026.12.26.1] - 2026-12-26
 
 This release moves the fork onto
