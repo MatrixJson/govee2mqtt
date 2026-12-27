@@ -22,8 +22,9 @@ use tokio::time::{sleep, Duration};
 
 pub static POLL_INTERVAL: Lazy<chrono::Duration> = Lazy::new(|| chrono::Duration::seconds(900));
 
-#[derive(clap::Parser, Debug)]
-pub struct ServeCommand {
+// Not a doc comment: clap would show it as the help of the command
+#[derive(clap::Args, Debug)]
+pub struct ListenArgs {
     /// The port on which the HTTP API will listen
     #[arg(long, default_value_t = 8056, env = "HTTP_PORT")]
     http_port: u16,
@@ -31,6 +32,12 @@ pub struct ServeCommand {
     /// The address on which the HTTP API will listen
     #[arg(long, default_value_t = IpAddr::V4(Ipv4Addr::new(0,0,0,0)), env = "HTTP_ADDR")]
     http_addr: IpAddr,
+}
+
+#[derive(clap::Parser, Debug)]
+pub struct ServeCommand {
+    #[command(flatten)]
+    listen: ListenArgs,
 }
 
 async fn poll_single_device(state: &StateHandle, device: &Device) -> anyhow::Result<()> {
@@ -360,14 +367,13 @@ impl ServeCommand {
 
         // The web page comes first: it is where a verification code for the
         // Govee account is entered, which the sign-in below may wait for.
-        let http_listener = bind_http_server(self.http_addr, self.http_port)
+        let ListenArgs {
+            http_addr,
+            http_port,
+        } = self.listen;
+        let http_listener = bind_http_server(http_addr, http_port)
             .await
-            .with_context(|| {
-                format!(
-                    "Starting HTTP service on {}:{}",
-                    self.http_addr, self.http_port
-                )
-            })?;
+            .with_context(|| format!("Starting HTTP service on {http_addr}:{http_port}"))?;
         let http_server = tokio::spawn(serve_http(state.clone(), http_listener));
 
         // Set by the add-on; the web page still works without it
