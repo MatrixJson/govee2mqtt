@@ -2,6 +2,7 @@ use crate::ble::{
     Base64HexBytes, SegmentRgbLayout, SetElementToggle, SetHumidifierMode,
     SetHumidifierNightlightParams,
 };
+use crate::frame_switches::FrameSwitch;
 use crate::hass_mqtt::light::{colour_without_effect, NO_EFFECT};
 use crate::lan_api::{
     scene_effect_packets, Client as LanClient, DeviceColor, DeviceStatus as LanDeviceStatus,
@@ -1410,6 +1411,50 @@ impl State {
         }
 
         anyhow::bail!("Unable to set {instance} for {device}");
+    }
+
+    /// Turns a switch on or off that the device takes as a frame of the Govee
+    /// app, through the Govee account
+    pub async fn device_set_frame_switch(
+        self: &Arc<Self>,
+        device: &Device,
+        switch: &FrameSwitch,
+        on: bool,
+    ) -> anyhow::Result<()> {
+        let instance = switch.instance;
+        if device.iot_control_allowed() {
+            if let Some((iot, entry)) = self.iot_device(device).await {
+                log::info!("Using IoT API to set {device} {instance} to {on}");
+                let frames = switch.frames(on, device.oscillation_arc());
+                iot.send_real(entry, frames.pt_real).await?;
+                if let Some(commands) = frames.multi_sync {
+                    if let Err(err) = iot.send_multi_sync(entry, commands).await {
+                        log::warn!("Repeating {instance} for {device}: {err:#}");
+                    }
+                }
+                return Ok(());
+            }
+        }
+
+        // What was always done, in case a firmware takes it
+        if switch.is_advertised {
+            if let Some(client) = self.get_platform_client().await {
+                if let Some(info) = &device.http_device_info {
+                    log::warn!(
+                        "Using Platform API to set {device} {instance} to {on}, which this \
+                         model is known to ignore. It works through the Govee account: \
+                         set the email and password of the account"
+                    );
+                    client.set_toggle_state(info, instance, on).await?;
+                    return Ok(());
+                }
+            }
+        }
+
+        anyhow::bail!(
+            "Unable to set {instance} for {device}: it needs the Govee account signed in \
+             and connected"
+        );
     }
 
     /// Turn gradient blending (`gradientToggle`) on or off.
@@ -6282,6 +6327,47 @@ mod tests {
                 .is_err(),
             "refused no-IoT radar and indicator edits must emit zero LAN UDP packets"
         );
+    }
+
+    /// Without the account, a fan's oscillation goes out the way it always did,
+    /// and a switch that Govee does not list is refused
+    #[tokio::test]
+    async fn a_frame_switch_without_the_account() {
+        use crate::frame_switches::{frame_switch, OSCILLATION_INSTANCE};
+        const FAN_ID: &str = "AA:BB:CC:DD:EE:FF:71:07";
+
+        let (base_url, captured) = spawn_platform_control_mock().await;
+        let state: StateHandle = Arc::new(State::new());
+        state
+            .set_platform_client(crate::platform_api::GoveeApiClient::new_for_test(
+                "test-key", base_url,
+            ))
+            .await;
+        let device = |sku: &str, instance: &str| {
+            let mut device = Device::new(sku, FAN_ID);
+            device.set_http_device_info(HttpDeviceInfo {
+                sku: sku.to_string(),
+                device: FAN_ID.to_string(),
+                device_name: "Fixture".to_string(),
+                device_type: crate::platform_api::DeviceType::Fan,
+                capabilities: vec![platform_toggle_cap(instance)],
+            });
+            device
+        };
+
+        let switch = frame_switch("H7107", OSCILLATION_INSTANCE).unwrap();
+        state
+            .device_set_frame_switch(&device("H7107", OSCILLATION_INSTANCE), switch, true)
+            .await
+            .unwrap();
+        assert_eq!(captured.lock().await.len(), 1);
+
+        let switch = frame_switch("H7124", "displayToggle").unwrap();
+        let refused = state
+            .device_set_frame_switch(&device("H7124", "powerSwitch"), switch, true)
+            .await;
+        assert!(refused.is_err());
+        assert_eq!(captured.lock().await.len(), 1, "nothing more was sent");
     }
 
     /// On H1270, the Platform API acknowledges `mainLightToggle` /

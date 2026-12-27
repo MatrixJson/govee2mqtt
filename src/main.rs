@@ -10,6 +10,7 @@ use std::str::FromStr;
 mod ble;
 mod cache;
 mod commands;
+mod frame_switches;
 mod hass_mqtt;
 mod lamp_painting;
 mod lamp_parts;

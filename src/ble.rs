@@ -449,6 +449,24 @@ impl PacketManager {
             },
         ));
 
+        // The tower fans that take their oscillation through the Govee account
+        // alone, see `frame_switches`
+        all_codecs.push(PacketCodec::new(
+            crate::frame_switches::OSCILLATING_FANS,
+            |_: &NotifyOscillation| {
+                anyhow::bail!("NotifyOscillation is a device report; no encoder")
+            },
+            |data| {
+                let [0xaa, 0x1d, on @ (0 | 1), a, b, c, d, ..] = data else {
+                    anyhow::bail!("not an aa 1d report for NotifyOscillation");
+                };
+                Ok(GoveeBlePacket::NotifyOscillation(NotifyOscillation {
+                    on: *on == 1,
+                    arc: [*a, *b, *c, *d],
+                }))
+            },
+        ));
+
         // 3-zone fixtures (hardware-verified on H2800 FW BLE 1.00.21 / Wi-Fi
         // 1.01.14): zones 0=ambient, 1=wall_wash, 2=desk (`33 36 <zone> <on>`),
         // status (`aa 36 <ambient> <wall_wash> <desk>`), and color gradient
@@ -1900,6 +1918,14 @@ pub fn settings_change_ack_readback_query(data: &[u8]) -> Option<Base64HexBytes>
     }
 }
 
+/// Whether a tower fan oscillates, and how far, as reported by `aa 1d`
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct NotifyOscillation {
+    pub on: bool,
+    /// What the bytes mean is not known. A fan is given its own ones back.
+    pub arc: [u8; 4],
+}
+
 /// The colour of one segment, as reported by `aa a5`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SegmentColor {
@@ -2217,6 +2243,7 @@ pub enum GoveeBlePacket {
     SetH2800RadarConfig(SetH2800RadarConfig),
     NotifyH2800RadarConfig(NotifyH2800RadarConfig),
     NotifySegmentColors(NotifySegmentColors),
+    NotifyOscillation(NotifyOscillation),
     SetHumidifierNightlight(SetHumidifierNightlightParams),
     NotifyHumidifierMode(NotifyHumidifierMode),
     SetHumidifierMode(SetHumidifierMode),

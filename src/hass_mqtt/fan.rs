@@ -9,6 +9,7 @@
 //!
 //! <https://www.home-assistant.io/integrations/fan.mqtt/>
 
+use crate::frame_switches::OSCILLATION_INSTANCE;
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::command_routes::{
     instantiate_route, CommandTopic, FAN_COMMAND_ROUTE, FAN_SET_PERCENTAGE_ROUTE,
@@ -24,9 +25,6 @@ use async_trait::async_trait;
 use mosquitto_rs::router::{Params, Payload, State};
 use serde::Serialize;
 use serde_json::{json, Value as JsonValue};
-
-/// The instance name Govee uses for a fan or purifier's oscillation toggle.
-const OSCILLATION_INSTANCE: &str = "oscillationToggle";
 
 /// Home Assistant's sentinel for "this axis has no value right now".
 ///
@@ -399,7 +397,10 @@ impl EntityInstance for Fan {
 
         if let Some(topic) = &self.fan.oscillation_state_topic {
             // As the switch for it does
-            if let Some(on) = device.requested_toggle(OSCILLATION_INSTANCE) {
+            if let Some(on) = device
+                .requested_toggle(OSCILLATION_INSTANCE)
+                .or_else(|| device.oscillation())
+            {
                 client.publish(topic, if on { "ON" } else { "OFF" }).await?;
             } else if let Some(cap) = device.get_state_capability_by_instance(OSCILLATION_INSTANCE)
             {

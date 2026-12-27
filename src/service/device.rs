@@ -2,11 +2,12 @@ use crate::ble::{
     ButtonIndicatorConfig, H2800RadarConfig, LightModeReport, NotifyElementState,
     NotifyEnergyMonitoring, NotifyFanState, NotifyFloorLampLights,
     NotifyHumidifierNightlightParams, NotifyKettleBaseStatus, NotifyKettleHeatingState,
-    NotifyKettleKeepWarm, NotifyRiceCookerProgramParams, NotifySegmentColors, NotifyTankWater,
-    NotifyZoneState, SegmentColor, SegmentRgbLayout, ZoneToggle, CEILING_FAN_SKUS,
+    NotifyKettleKeepWarm, NotifyOscillation, NotifyRiceCookerProgramParams, NotifySegmentColors,
+    NotifyTankWater, NotifyZoneState, SegmentColor, SegmentRgbLayout, ZoneToggle, CEILING_FAN_SKUS,
     GRADIENT_TOGGLE_INSTANCE,
 };
 use crate::commands::serve::POLL_INTERVAL;
+use crate::frame_switches::OSCILLATION_INSTANCE;
 use crate::lamp_painting::{VibrantSlot, DEFAULT_SLOTS, VIBRANT_SLOTS};
 use crate::lamp_parts::PartState;
 use crate::lan_api::{DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice};
@@ -428,6 +429,9 @@ pub struct Device {
     /// never reports it.
     zone_kelvin: Vec<(&'static str, u32)>,
     pub target_humidity_percent: Option<u8>,
+    /// The oscillation of a tower fan, as it last reported it over AWS IoT,
+    /// and when
+    oscillation: Option<(NotifyOscillation, Instant)>,
     /// The fan of an H1310/H1370, as it last reported it over AWS IoT
     pub fan_state: Option<NotifyFanState>,
     /// A fan speed sent since the last report
@@ -875,6 +879,39 @@ impl Device {
     /// Whether another report is needed to tell if a switch followed
     pub fn has_unsettled_toggle(&self) -> bool {
         self.toggle_requests.is_any_unsettled(Instant::now())
+    }
+
+    /// Records what a tower fan reports about its oscillation. The arc of a
+    /// report that has none is kept, to be given back with the next "on".
+    pub fn set_oscillation(&mut self, mut report: NotifyOscillation) {
+        self.note_toggle_report(OSCILLATION_INSTANCE, report.on);
+        if report.arc == [0; 4] {
+            report.arc = self.oscillation_arc().unwrap_or_default();
+        }
+        self.oscillation = Some((report, Instant::now()));
+    }
+
+    /// The Platform API also says whether a fan oscillates, but late. It counts
+    /// once the fan's own report is older than that delay, as after a change
+    /// made while the account connection was down.
+    fn note_platform_oscillation(&mut self, on: bool, now: Instant) {
+        if let Some((report, at)) = self.oscillation.as_mut() {
+            let age = now.saturating_duration_since(*at);
+            if age.as_secs() >= PENDING_CONTROL_WINDOW_SECS.unsigned_abs() {
+                report.on = on;
+            }
+        }
+    }
+
+    /// `None` until the fan has reported it over AWS IoT
+    pub fn oscillation(&self) -> Option<bool> {
+        self.oscillation.map(|(report, _)| report.on)
+    }
+
+    pub fn oscillation_arc(&self) -> Option<[u8; 4]> {
+        self.oscillation
+            .map(|(report, _)| report.arc)
+            .filter(|arc| *arc != [0; 4])
     }
 
     pub fn set_fan_state(&mut self, report: NotifyFanState) {
@@ -1828,6 +1865,9 @@ impl Device {
         for cap in &state.capabilities {
             if let Some(value) = cap.state.pointer("/value").and_then(|v| v.as_i64()) {
                 self.note_toggle_report(&cap.instance, value != 0);
+                if cap.instance == OSCILLATION_INSTANCE {
+                    self.note_platform_oscillation(value != 0, Instant::now());
+                }
             }
         }
         if let Some(pending) = self.pending_platform_control.clone() {
@@ -2612,10 +2652,15 @@ impl Device {
                 .any(|entry| entry.trim().to_lowercase() == name.to_lowercase())
     }
 
-    pub fn iot_api_supported(&self) -> bool {
-        if std::env::var(NO_IOT_CONTROL_ENV_VAR)
+    /// Whether the user lets the bridge control this device through the Govee
+    /// account
+    pub fn iot_control_allowed(&self) -> bool {
+        !std::env::var(NO_IOT_CONTROL_ENV_VAR)
             .is_ok_and(|list| is_listed_device(&list, &self.sku, &self.id))
-        {
+    }
+
+    pub fn iot_api_supported(&self) -> bool {
+        if !self.iot_control_allowed() {
             return false;
         }
 
@@ -3158,6 +3203,37 @@ mod test {
             background: true,
         });
         assert_eq!(lamp.requested_toggle("backgroundLightToggle"), None);
+    }
+
+    #[test]
+    fn a_tower_fan_shows_its_own_oscillation_report_before_the_late_one() {
+        let report = |on, arc| NotifyOscillation { on, arc };
+        let arc = [0x03, 0x32, 0x03, 0xe8];
+        let mut fan = Device::new("H7107", "AA:BB:CC:DD:EE:FF:71:07");
+        assert_eq!((fan.oscillation(), fan.oscillation_arc()), (None, None));
+
+        fan.set_oscillation(report(true, arc));
+        assert_eq!(fan.oscillation(), Some(true));
+        assert_eq!(fan.oscillation_arc(), Some(arc));
+        // A report without an arc does not lose the one it had
+        fan.set_oscillation(report(false, [0; 4]));
+        assert_eq!(fan.oscillation(), Some(false));
+        assert_eq!(fan.oscillation_arc(), Some(arc));
+
+        // Govee's cloud lags behind by some seconds, but knows better than a
+        // report from long ago
+        let now = Instant::now();
+        fan.note_platform_oscillation(true, now);
+        assert_eq!(fan.oscillation(), Some(false));
+        fan.note_platform_oscillation(true, now + Duration::from_secs(60));
+        assert_eq!(fan.oscillation(), Some(true));
+
+        // A command counts until the fan confirms it
+        fan.note_toggle_request(OSCILLATION_INSTANCE, false);
+        fan.set_oscillation(report(true, arc));
+        assert_eq!(fan.requested_toggle(OSCILLATION_INSTANCE), Some(false));
+        fan.set_oscillation(report(false, arc));
+        assert_eq!(fan.requested_toggle(OSCILLATION_INSTANCE), None);
     }
 
     /// fleshinachair/govee2mqtt-revived#79, with the reporter's readings

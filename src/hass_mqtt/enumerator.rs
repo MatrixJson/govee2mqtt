@@ -1,3 +1,4 @@
+use crate::frame_switches::frame_switches;
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::binary_sensor::{KettleOnBase, KettleOutOfWater, LeakSensor, TankEmpty};
 use crate::hass_mqtt::button::ButtonConfig;
@@ -303,6 +304,17 @@ pub async fn enumerate_entities_for_device(
     if d.supports_zone_toggles() && (d.lan_device.is_some() || iot_control_available) {
         for switch in CapabilitySwitch::unadvertised_zone_and_gradient_toggles(d, state).await? {
             entities.add(switch);
+        }
+    }
+
+    // Switches that only a frame sent through the Govee account reaches
+    if iot_reachable && d.iot_control_allowed() {
+        for frame_switch in frame_switches(&d.sku) {
+            if let Some(switch) =
+                CapabilitySwitch::unadvertised_frame_switch(d, state, frame_switch).await?
+            {
+                entities.add(switch);
+            }
         }
     }
 
@@ -655,6 +667,43 @@ mod test {
             "an air purifier must gain the fan entity and nothing else \
              (heater: {as_heater}, purifier: {as_purifier})"
         );
+    }
+
+    /// The lights of its panel are switched through the Govee account alone
+    #[tokio::test]
+    async fn an_h7124_gains_a_display_switch_with_the_account() {
+        let mut purifier = h7124_as(DeviceType::AirPurifier);
+        let display = format!(
+            "gv2mqtt-{}-displayToggle",
+            crate::service::hass::topic_safe_id(&purifier)
+        );
+        let without = enumerate_for_device(&purifier).await;
+        assert!(!without.unique_ids().contains(&display.as_str()));
+
+        let entry: crate::undoc_api::DeviceEntry = crate::platform_api::from_json(
+            r#"{
+                "attributesId": 0,
+                "device": "AA:BB:CC:DD:EE:FF:11:22",
+                "deviceExt": {
+                    "deviceSettings": "{\"topic\":\"GA/test-h7124\"}",
+                    "extResources": "{}",
+                    "lastDeviceData": "{}"
+                },
+                "deviceName": "Purifier",
+                "goodsType": 0,
+                "groupId": 0,
+                "sku": "H7124",
+                "spec": "",
+                "supportScene": 0,
+                "versionHard": "1.0",
+                "versionSoft": "1.0"
+            }"#,
+        )
+        .unwrap();
+        purifier.set_undoc_device_info(entry, None);
+        let with = enumerate_for_device(&purifier).await;
+        assert!(with.unique_ids().contains(&display.as_str()));
+        assert_eq!(with.len(), without.len() + 1);
     }
 
     /// `DeviceType::Fan` takes the same arm. Asserted separately because the

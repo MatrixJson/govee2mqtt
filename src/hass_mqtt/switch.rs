@@ -1,4 +1,5 @@
 use crate::ble::{ZoneToggle, GRADIENT_TOGGLE_INSTANCE};
+use crate::frame_switches::{FrameSwitch, OSCILLATION_INSTANCE};
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::command_routes::{instantiate_route, AUTO_STOP_ROUTE, SWITCH_COMMAND_ROUTE};
 use crate::hass_mqtt::instance::{
@@ -139,6 +140,23 @@ impl CapabilitySwitch {
         Ok(Some(Self::new(device, state, &toggle).await?))
     }
 
+    /// A switch that Govee does not list, see `frame_switches`. None when it
+    /// does after all, as that adds the entity.
+    pub async fn unadvertised_frame_switch(
+        device: &ServiceDevice,
+        state: &StateHandle,
+        frame_switch: &FrameSwitch,
+    ) -> anyhow::Result<Option<Self>> {
+        if frame_switch.is_advertised || advertises_toggle(device, frame_switch.instance) {
+            return Ok(None);
+        }
+        let toggle = DeviceCapability::synthetic_toggle(frame_switch.instance);
+        let mut switch = Self::new(device, state, &toggle).await?;
+        switch.switch.base.entity_category = Some("config".to_string());
+        switch.switch.base.icon = Some("mdi:led-on".to_string());
+        Ok(Some(switch))
+    }
+
     pub async fn button_indicator(
         device: &ServiceDevice,
         state: &StateHandle,
@@ -265,6 +283,7 @@ fn cached_toggle_state(device: &ServiceDevice, instance: &str) -> Option<bool> {
     match instance {
         "mainLightToggle" => device.element_state.map(|e| e.main),
         "backgroundLightToggle" => device.element_state.map(|e| e.background),
+        OSCILLATION_INSTANCE => device.oscillation(),
         "fanToggle" => device.fan_state.map(|fan| fan.on),
         "reverseAirflowToggle" => device.fan_state.map(|fan| fan.reverse),
         "baseLightToggle" => device.floor_lamp_lights.map(|l| l.base),

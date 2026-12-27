@@ -1,3 +1,4 @@
+use crate::frame_switches::frame_switch;
 use crate::hass_mqtt::climate::mqtt_set_temperature;
 use crate::hass_mqtt::command_routes::{
     device_id_segment, is_segment_command, CommandTopic, AUTO_STOP_ROUTE,
@@ -1937,6 +1938,9 @@ async fn mqtt_switch_command(
         publish_assumed_toggle_state(&state, &device, &instance, on).await?;
     } else if instance == crate::ble::GRADIENT_TOGGLE_INSTANCE {
         state.device_set_gradient_toggle(&device, on).await?;
+        publish_assumed_toggle_state(&state, &device, &instance, on).await?;
+    } else if let Some(switch) = frame_switch(&device.sku, &instance) {
+        state.device_set_frame_switch(&device, switch, on).await?;
         publish_assumed_toggle_state(&state, &device, &instance, on).await?;
     } else if instance == "buttonIndicator" {
         state.device_set_button_indicator(&device, on).await?;

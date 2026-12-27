@@ -214,7 +214,30 @@ impl IotClient {
         device: &DeviceEntry,
         commands: Vec<String>,
     ) -> anyhow::Result<()> {
-        log::trace!("send_real for {} to {commands:?}", device.device);
+        self.send_frames("ptReal", device, commands)
+            .await
+            .context("IotClient::send_real")
+    }
+
+    /// The message in which some devices report and take what they share with
+    /// the Govee app, such as the oscillation of a fan
+    pub async fn send_multi_sync(
+        &self,
+        device: &DeviceEntry,
+        commands: Vec<String>,
+    ) -> anyhow::Result<()> {
+        self.send_frames("multiSync", device, commands)
+            .await
+            .context("IotClient::send_multi_sync")
+    }
+
+    async fn send_frames(
+        &self,
+        cmd: &str,
+        device: &DeviceEntry,
+        commands: Vec<String>,
+    ) -> anyhow::Result<()> {
+        log::trace!("{cmd} for {} to {commands:?}", device.device);
         let device_topic = device.device_topic()?;
 
         self.client
@@ -222,7 +245,7 @@ impl IotClient {
                 device_topic,
                 serde_json::to_string(&serde_json::json!({
                     "msg": {
-                        "cmd": "ptReal",
+                        "cmd": cmd,
                         "data": {
                             "command": commands,
                         },
@@ -234,8 +257,7 @@ impl IotClient {
                 QoS::AtMostOnce,
                 false,
             )
-            .await
-            .context("IotClient::send_real")?;
+            .await?;
         Ok(())
     }
 
@@ -839,6 +861,9 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
                 GoveeBlePacket::NotifySegmentColors(report) => {
                     device.set_segment_colors(&report);
                 }
+                GoveeBlePacket::NotifyOscillation(report) => {
+                    device.set_oscillation(report);
+                }
                 GoveeBlePacket::NotifyKettleBaseStatus(status) => {
                     device.set_kettle_base_status(status);
                 }
@@ -1204,6 +1229,26 @@ mod test {
         )
         .unwrap();
         assert_eq!(packet.state.mode, None);
+    }
+
+    /// The arc is one from homebridge-plugins/homebridge-govee#1334
+    #[test]
+    fn a_tower_fan_reports_its_oscillation() {
+        let mut fan = Device::new("H7107", "AA:BB:CC:DD:EE:FF:71:07");
+        let frame = Base64HexBytes::with_bytes(vec![0xaa, 0x1d, 1, 0x03, 0x32, 0x03, 0xe8])
+            .base64()
+            .remove(0);
+        let packet: Packet = serde_json::from_value(serde_json::json!({
+            "sku": "H7107",
+            "device": "AA:BB:CC:DD:EE:FF:71:07",
+            "cmd": "multiSync",
+            "state": {},
+            "op": {"command": [frame]}
+        }))
+        .unwrap();
+        merge_iot_packet(&mut fan, "H7107", &packet);
+        assert_eq!(fan.oscillation(), Some(true));
+        assert_eq!(fan.oscillation_arc(), Some([0x03, 0x32, 0x03, 0xe8]));
     }
 
     /// fleshinachair/govee2mqtt-revived#13: AWS IoT reported 159 for a strip
