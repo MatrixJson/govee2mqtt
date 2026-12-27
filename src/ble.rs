@@ -664,44 +664,10 @@ impl PacketManager {
         // captured from an H2800. Page 1 holds positions 0-3, page 5 holds 16-19.
         // The H6079 sends the same pages, four of them for its 14 segments, with
         // `64 00 00 00` for a segment that is off
-        // (fleshinachair/govee2mqtt-revived#70), and the H7026 eight for its 30
-        // bulbs (lasswellt/govee-homeassistant#208).
-        // The bridge never sends this frame, so there is no encoder.
-        all_codecs.push(PacketCodec::new(
-            &["H2800", "H6079", "H7026"],
-            |_: &NotifySegmentColors| -> anyhow::Result<Vec<u8>> {
-                anyhow::bail!("NotifySegmentColors::encode is not implemented")
-            },
-            |data| {
-                if data.len() != 20 {
-                    anyhow::bail!("unexpected frame length for NotifySegmentColors");
-                }
-                let (checksum, body) = data
-                    .split_last()
-                    .ok_or_else(|| anyhow!("empty NotifySegmentColors frame"))?;
-                if calculate_checksum(body) != *checksum {
-                    anyhow::bail!("bad checksum for NotifySegmentColors");
-                }
-                let [0xaa, 0xa5, page @ 1..=8, colors @ ..] = body else {
-                    anyhow::bail!("unexpected bytes for NotifySegmentColors");
-                };
-                let mut segments = [SegmentColor::default(); 4];
-                for (slot, [brightness, r, g, b]) in
-                    segments.iter_mut().zip(colors.as_chunks::<4>().0)
-                {
-                    *slot = SegmentColor {
-                        brightness: *brightness,
-                        r: *r,
-                        g: *g,
-                        b: *b,
-                    };
-                }
-                Ok(GoveeBlePacket::NotifySegmentColors(NotifySegmentColors {
-                    page: *page,
-                    segments,
-                }))
-            },
-        ));
+        // (fleshinachair/govee2mqtt-revived#70).
+        all_codecs.push(NotifySegmentColors::codec::<5>(&["H2800", "H6079"]));
+        // Eight pages for 30 bulbs (lasswellt/govee-homeassistant#208)
+        all_codecs.push(NotifySegmentColors::codec::<8>(&["H7026"]));
 
         Self {
             codec_by_sku: Mutex::new(HashMap::new()),
@@ -1960,6 +1926,47 @@ pub struct NotifySegmentColors {
 }
 
 impl NotifySegmentColors {
+    /// The codec for models that send up to `PAGES` pages. The bridge never
+    /// sends this frame, so there is no encoder.
+    fn codec<const PAGES: u8>(skus: &'static [&'static str]) -> PacketCodec {
+        PacketCodec::new(
+            skus,
+            |_: &Self| anyhow::bail!("NotifySegmentColors::encode is not implemented"),
+            |data| Self::decode(data, PAGES),
+        )
+    }
+
+    fn decode(data: &[u8], pages: u8) -> anyhow::Result<GoveeBlePacket> {
+        if data.len() != 20 {
+            anyhow::bail!("unexpected frame length for NotifySegmentColors");
+        }
+        let (checksum, body) = data
+            .split_last()
+            .ok_or_else(|| anyhow!("empty NotifySegmentColors frame"))?;
+        if calculate_checksum(body) != *checksum {
+            anyhow::bail!("bad checksum for NotifySegmentColors");
+        }
+        let [0xaa, 0xa5, page, colors @ ..] = body else {
+            anyhow::bail!("unexpected bytes for NotifySegmentColors");
+        };
+        if !(1..=pages).contains(page) {
+            anyhow::bail!("unexpected page {page} for NotifySegmentColors");
+        }
+        let mut segments = [SegmentColor::default(); 4];
+        for (slot, [brightness, r, g, b]) in segments.iter_mut().zip(colors.as_chunks::<4>().0) {
+            *slot = SegmentColor {
+                brightness: *brightness,
+                r: *r,
+                g: *g,
+                b: *b,
+            };
+        }
+        Ok(GoveeBlePacket::NotifySegmentColors(Self {
+            page: *page,
+            segments,
+        }))
+    }
+
     /// 0-based positions: page 1 holds 0..4, page 5 holds 16..20.
     /// Page 0 yields nothing (`checked_sub`, the fields are public).
     pub fn positions(&self) -> impl Iterator<Item = (u32, SegmentColor)> + '_ {
@@ -2564,10 +2571,9 @@ pub fn encode_wide_segment_rgb(
         );
         mask |= 1 << segment;
     }
-    Ok(Base64HexBytes::with_bytes(segment_frames::colour_frame(
-        mask,
-        [r, g, b],
-    )))
+    Ok(Base64HexBytes::with_bytes(
+        segment_frames::wide_colour_frame(mask, [r, g, b]),
+    ))
 }
 
 /// Largest group count the 3-byte group mask of the H706 family can address.
@@ -4874,6 +4880,15 @@ a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
                 GoveeBlePacket::Generic(_)
             ));
         }
+        // An H7026 has bulbs for eight pages
+        assert!(matches!(
+            page_frame(8).decode_for_sku("H7026"),
+            GoveeBlePacket::NotifySegmentColors(_)
+        ));
+        assert!(matches!(
+            page_frame(9).decode_for_sku("H7026"),
+            GoveeBlePacket::Generic(_)
+        ));
         // 19 bytes: no checksum byte
         assert!(matches!(
             Base64HexBytes(HexBytes(vec![

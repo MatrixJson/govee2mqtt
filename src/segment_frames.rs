@@ -63,15 +63,20 @@ pub fn govee_white(kelvin: u32) -> Option<[u8; 3]> {
         .map(|(_, rgb)| *rgb)
 }
 
-/// `33 05 15 01 r g b 00 00 00 00 00 m0 m1 m2 m3`: the segments take a colour.
-/// The other two frames have room for 24 segments, this one for 32: on an H7026
-/// it reached bulb 30 (lasswellt/govee-homeassistant#208).
+/// `33 05 15 01 r g b 00 00 00 00 00 m0 m1 m2`: the segments take a colour
 pub fn colour_frame(mask: u32, rgb: [u8; 3]) -> Vec<u8> {
     let [r, g, b] = rgb;
-    let [m0, m1, m2, m3] = mask.to_le_bytes();
-    vec![
-        0x33, 0x05, 0x15, 0x01, r, g, b, 0, 0, 0, 0, 0, m0, m1, m2, m3,
-    ]
+    let [m0, m1, m2, _] = mask.to_le_bytes();
+    vec![0x33, 0x05, 0x15, 0x01, r, g, b, 0, 0, 0, 0, 0, m0, m1, m2]
+}
+
+/// The colour frame with a fourth mask byte, for 32 segments instead of 24. On
+/// an H7026 it reached bulb 30 (lasswellt/govee-homeassistant#208).
+pub fn wide_colour_frame(mask: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let [.., m3] = mask.to_le_bytes();
+    let mut frame = colour_frame(mask, rgb);
+    frame.push(m3);
+    frame
 }
 
 /// `33 05 15 02 p m0 m1 m2`: the segments take a brightness, at most 100
@@ -124,12 +129,12 @@ mod tests {
     fn the_frames() {
         assert_eq!(
             colour_frame(0x0002_0001, [1, 2, 3]),
-            [0x33, 0x05, 0x15, 0x01, 1, 2, 3, 0, 0, 0, 0, 0, 0x01, 0x00, 0x02, 0x00]
+            [0x33, 0x05, 0x15, 0x01, 1, 2, 3, 0, 0, 0, 0, 0, 0x01, 0x00, 0x02]
         );
         // Bulbs 2, 15, 17 and 30 of an H7026 in red, as its owner sent it
         // (lasswellt/govee-homeassistant#208)
         assert_eq!(
-            colour_frame(1 << 1 | 1 << 14 | 1 << 16 | 1 << 29, [0xff, 0, 0]),
+            wide_colour_frame(1 << 1 | 1 << 14 | 1 << 16 | 1 << 29, [0xff, 0, 0]),
             [0x33, 0x05, 0x15, 0x01, 0xff, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x40, 0x01, 0x20]
         );
         assert_eq!(
