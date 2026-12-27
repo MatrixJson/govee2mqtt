@@ -172,6 +172,11 @@ if bashio::config.has_value ignore_devices ; then
   export GOVEE_IGNORE_DEVICES
 fi
 
+if bashio::config.has_value repeat_missed_commands ; then
+  GOVEE_REPEAT_MISSED_COMMANDS="$(bashio::config repeat_missed_commands)"
+  export GOVEE_REPEAT_MISSED_COMMANDS
+fi
+
 if bashio::config.has_value no_iot_control ; then
   GOVEE_NO_IOT_CONTROL="$(bashio::config no_iot_control)"
   export GOVEE_NO_IOT_CONTROL

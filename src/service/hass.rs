@@ -1472,7 +1472,7 @@ fn wants_zone_status_refresh(device: &ServiceDevice) -> bool {
 
 /// Applies the command. Returns the device when a command other than `OFF`
 /// went through, which is the one whose result may need a status request.
-async fn apply_light_command(
+pub(crate) async fn apply_light_command(
     payload: &str,
     id: &str,
     state: &StateHandle,

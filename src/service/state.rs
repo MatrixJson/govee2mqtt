@@ -11,12 +11,13 @@ use crate::platform_api::{
     MusicModeSettings, FAN_SPEED_INSTANCE,
 };
 use crate::scene_speed::SceneSpeed;
+use crate::service::account_commands::{Due, ANSWER_DUE};
 use crate::service::account_login::AccountLogin;
-use crate::service::command_check::{Route, Setting};
+use crate::service::command_check::{Route, Setting, SETTLED_AFTER};
 use crate::service::coordinator::Coordinator;
 use crate::service::device::{lan_scenes_wanted, Device, GroupLight};
 use crate::service::hass::{topic_safe_id, HassClient};
-use crate::service::iot::IotClient;
+use crate::service::iot::{new_transaction, IotClient};
 use crate::service::iot_drops::{IotDrops, SUSPENDED_FOR};
 use crate::service::lamp_command::LampCommand;
 use crate::service::poll_backoff::PollBackoff;
@@ -398,6 +399,16 @@ impl State {
             .ok_or_else(|| anyhow::anyhow!("device '{label}' not found"))
     }
 
+    /// Waits until a new control request for the device may proceed
+    async fn begin_turn(&self, device: &Device) -> anyhow::Result<OwnedSemaphorePermit> {
+        let semaphore = self.semaphore_for_device(device).await;
+        let permit = semaphore.acquire_owned().await?;
+        if let Some(device) = self.devices_by_id.lock().await.get_mut(&device.id) {
+            device.account_commands.superseded();
+        }
+        Ok(permit)
+    }
+
     /// Resolve a device based on its label.
     /// Assuming the device is found, returns a Coordinator, which is a
     /// struct that ensures that only one task at a time can be processing
@@ -413,8 +424,7 @@ impl State {
             .await
             .ok_or_else(|| anyhow::anyhow!("device '{label}' not found"))?;
         let generation = self.next_control_generation(&device.id).await;
-        let semaphore = self.semaphore_for_device(&device).await;
-        let permit = semaphore.acquire_owned().await?;
+        let permit = self.begin_turn(&device).await?;
         let (tx, rx) = tokio::sync::oneshot::channel();
 
         // Schedule a task that will poll the device a short
@@ -445,8 +455,7 @@ impl State {
             .await
             .ok_or_else(|| anyhow::anyhow!("device '{label}' not found"))?;
         let generation = self.next_control_generation(&device.id).await;
-        let semaphore = self.semaphore_for_device(&device).await;
-        let permit = semaphore.acquire_owned().await?;
+        let permit = self.begin_turn(&device).await?;
 
         Ok(Coordinator::new_without_poll(device, permit, generation))
     }
@@ -589,6 +598,18 @@ impl State {
             return None;
         }
         Some(iot)
+    }
+
+    /// The same for the power, brightness and colour of a light. There is also
+    /// none for one that goes on missing what is sent this way.
+    async fn iot_for_light(&self, device: &Device) -> Option<IotClient> {
+        if device.uses_api_key_for_now()
+            && device.http_device_info.is_some()
+            && self.get_platform_client().await.is_some()
+        {
+            return None;
+        }
+        self.iot_for_command(device).await
     }
 
     /// Returns what we need to talk to the device via IoT,
@@ -969,6 +990,124 @@ impl State {
         anyhow::bail!("Unable to use Platform API to control {device}");
     }
 
+    /// Sends a command for a whole light, with its brightness in percent,
+    /// through the Govee account, and sees what comes of it
+    async fn send_account_command(
+        self: &Arc<Self>,
+        iot: &IotClient,
+        device: &Device,
+        entry: &DeviceEntry,
+        command: LampCommand,
+        is_repeat: bool,
+    ) -> anyhow::Result<()> {
+        let to_send = match command {
+            LampCommand::Brightness(percent) => {
+                LampCommand::Brightness(device.iot_brightness_to_send(percent))
+            }
+            other => other,
+        };
+        let transaction = new_transaction();
+        let is_light = device.device_type() == DeviceType::Light;
+        if is_light {
+            // Before it is sent, as the answer may be quick
+            self.device_mut(&device.sku, &device.id)
+                .await
+                .account_commands
+                .sent(&device.id, command, transaction.clone(), is_repeat);
+        }
+        let sent = iot.send_lamp_command(entry, to_send, &transaction).await;
+        if sent.is_err() {
+            self.device_mut(&device.sku, &device.id)
+                .await
+                .account_commands
+                .forget(&transaction);
+            return sent;
+        }
+        if let Some(setting) = command.checked_setting() {
+            self.note_command(device, Route::Iot, setting).await;
+        }
+        if is_light {
+            self.follow_account_command(device.id.clone(), transaction);
+        }
+        Ok(())
+    }
+
+    /// Counts whether the light answers the command, in the background. With
+    /// `GOVEE_REPEAT_MISSED_COMMANDS` it also does something about it if not.
+    fn follow_account_command(self: &Arc<Self>, id: String, transaction: String) {
+        let state = self.clone();
+        tokio::spawn(async move {
+            sleep(ANSWER_DUE).await;
+            match state.settle_account_command(&id, &transaction).await {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(err) => {
+                    log::warn!("Sending what {id} did not answer: {err:#}");
+                    return;
+                }
+            }
+            // It would otherwise say within the next quarter of an hour
+            // whether it did as it was told
+            sleep(SETTLED_AFTER.saturating_sub(ANSWER_DUE) + Duration::from_secs(1)).await;
+            if let Some(device) = state.device_by_id(&id).await {
+                if device.command_checks.awaits_account_report() {
+                    if let Err(err) = state.poll_iot_api(&device).await {
+                        log::warn!("Asking {device} what it shows: {err:#}");
+                    }
+                }
+            }
+        });
+    }
+
+    /// The answer to a command is due. Returns whether the light should be
+    /// asked what it shows, because it said nothing.
+    async fn settle_account_command(
+        self: &Arc<Self>,
+        id: &str,
+        transaction: &str,
+    ) -> anyhow::Result<bool> {
+        let Some(device) = self.device_by_id(id).await else {
+            return Ok(false);
+        };
+        let is_on = |device: &Device| device.device_state().is_some_and(|state| state.on);
+        // Taking a turn is only needed to send something. A newer request that
+        // is ahead in line then settles the matter.
+        let permit = if device
+            .account_commands
+            .may_repeat(transaction, is_on(&device))
+        {
+            Some(self.acquire_device_update_permit(&device).await?)
+        } else {
+            None
+        };
+        let (due, device) = {
+            let mut device = self.device_mut(&device.sku, id).await;
+            let lamp_is_on = is_on(&device);
+            let due = device
+                .account_commands
+                .answer_is_due(transaction, lamp_is_on);
+            (due, device.clone())
+        };
+        let command = match due {
+            Due::Settled => return Ok(false),
+            Due::Repeat(command) if permit.is_some() => command,
+            Due::Repeat(_) | Due::Unanswered => {
+                return Ok(device.account_commands.repeats_missed());
+            }
+        };
+        if let Some(iot) = self.iot_for_light(&device).await {
+            if let Some(info) = &device.undoc_device_info {
+                log::info!(
+                    "{device} did not answer the command for {command}; \
+                     sending it once more through the Govee account"
+                );
+                self.send_account_command(&iot, &device, &info.entry, command, true)
+                    .await?;
+            }
+        }
+        Ok(false)
+    }
+
     async fn note_command(&self, device: &Device, route: Route, setting: Setting) {
         self.device_mut(&device.sku, &device.id)
             .await
@@ -1037,13 +1176,12 @@ impl State {
         }
 
         if device.iot_api_supported() {
-            if let Some(iot) = self.iot_for_command(device).await {
+            if let Some(iot) = self.iot_for_light(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} light power state");
-                    iot.send_lamp_command(&info.entry, LampCommand::Power(on))
+                    let command = LampCommand::Power(on);
+                    self.send_account_command(&iot, device, &info.entry, command, false)
                         .await?;
-                    self.note_command(device, Route::Iot, Setting::Power(on))
-                        .await;
                     self.read_back_power(device, on).await;
                     return Ok(());
                 }
@@ -1147,13 +1285,12 @@ impl State {
         }
 
         if device.iot_api_supported() {
-            if let Some(iot) = self.iot_for_command(device).await {
+            if let Some(iot) = self.iot_for_light(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} power state");
-                    iot.send_lamp_command(&info.entry, LampCommand::Power(on))
+                    let command = LampCommand::Power(on);
+                    self.send_account_command(&iot, device, &info.entry, command, false)
                         .await?;
-                    self.note_command(device, Route::Iot, Setting::Power(on))
-                        .await;
                     self.read_back_power(device, on).await;
                     return Ok(());
                 }
@@ -1268,14 +1405,12 @@ impl State {
             && device.http_device_info.is_some()
             && self.get_platform_client().await.is_some();
         if device.iot_api_supported() && !through_platform {
-            if let Some(iot) = self.iot_for_command(device).await {
+            if let Some(iot) = self.iot_for_light(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} brightness");
-                    let value = device.iot_brightness_to_send(percent);
-                    iot.send_lamp_command(&info.entry, LampCommand::Brightness(value))
+                    let command = LampCommand::Brightness(percent);
+                    self.send_account_command(&iot, device, &info.entry, command, false)
                         .await?;
-                    self.note_command(device, Route::Iot, Setting::Brightness(percent))
-                        .await;
                     return Ok(());
                 }
             }
@@ -1324,10 +1459,11 @@ impl State {
         }
 
         if device.iot_api_supported() {
-            if let Some(iot) = self.iot_for_command(device).await {
+            if let Some(iot) = self.iot_for_light(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} color temperature");
-                    iot.send_lamp_command(&info.entry, LampCommand::Kelvin(kelvin))
+                    let command = LampCommand::Kelvin(kelvin);
+                    self.send_account_command(&iot, device, &info.entry, command, false)
                         .await?;
                     self.device_mut(&device.sku, &device.id)
                         .await
@@ -2118,11 +2254,12 @@ impl State {
         }
 
         if device.iot_api_supported() {
-            if let Some(iot) = self.iot_for_command(device).await {
+            if let Some(iot) = self.iot_for_light(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} color");
                     let command = LampCommand::Colour(DeviceColor { r, g, b });
-                    iot.send_lamp_command(&info.entry, command).await?;
+                    self.send_account_command(&iot, device, &info.entry, command, false)
+                        .await?;
                     self.device_mut(&device.sku, &device.id)
                         .await
                         .set_active_scene(None);
@@ -4018,6 +4155,7 @@ mod tests {
     use crate::lan_api::DeviceStatus as LanDeviceStatus;
     use crate::platform_api::test::SceneCatalogFixture;
     use crate::platform_api::DeviceCapabilityKind;
+    use crate::service::account_commands::AccountCommands;
 
     fn test_scene_catalog_cache(
         platform_signature: Option<String>,
@@ -4699,6 +4837,166 @@ mod tests {
         state.device_power_on(&device, false).await.unwrap();
         let commands: Vec<String> = seen.lock().unwrap().iter().map(|c| c.0.clone()).collect();
         assert_eq!(commands, ["brightness", "colorwc", "turn"]);
+    }
+
+    /// A light that is only reached through the Govee account, and what it is
+    /// sent. It has answered a command before.
+    async fn account_light(
+        state: &StateHandle,
+        id: &str,
+        repeat_missed: bool,
+    ) -> crate::service::iot::Published {
+        let client = mosquitto_rs::Client::with_id(&format!("g2m-{id}"), true).unwrap();
+        let (iot, published) = IotClient::recording_for_test(client);
+        // Never dropped: destroying a mosquitto client hangs on Windows GNU
+        // builds.
+        std::mem::forget(iot.clone());
+        state.set_iot_client(iot).await;
+        let mut device = state.device_mut("H6072", id).await;
+        device.set_undoc_device_info(test_undoc_entry("H6072", id), None);
+        device.set_iot_device_status(LanDeviceStatus {
+            on: true,
+            brightness: 100,
+            ..Default::default()
+        });
+        device.account_commands = AccountCommands::new(repeat_missed);
+        device
+            .account_commands
+            .sent(id, LampCommand::Power(true), "v_0".to_string(), false);
+        device.note_account_report(Some("v_0"), true);
+        published
+    }
+
+    /// The last message to the light: its command, value and transaction
+    fn last_sent(published: &crate::service::iot::Published) -> (String, JsonValue, String) {
+        let published = published.lock().unwrap();
+        let msg = published.last().expect("a message to the light");
+        let text = |key: &str| msg[key].as_str().unwrap().to_string();
+        (text("cmd"), msg["data"].clone(), text("transaction"))
+    }
+
+    async fn from_home_assistant(state: &StateHandle, id: &str, payload: &str) {
+        crate::service::hass::apply_light_command(payload, id, state)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_command_that_the_light_does_not_answer_is_sent_once_more() {
+        const ID: &str = "AC:C0:UN:TR:EP:EA:T0:01";
+        let state = Arc::new(State::new());
+        let published = account_light(&state, ID, true).await;
+
+        for (payload, cmd, value) in [
+            (
+                r#"{"state":"ON","brightness":20}"#,
+                "brightness",
+                serde_json::json!({"val": 20}),
+            ),
+            (r#"{"state":"OFF"}"#, "turn", serde_json::json!({"val": 0})),
+        ] {
+            published.lock().unwrap().clear();
+            from_home_assistant(&state, ID, payload).await;
+            let first = last_sent(&published);
+            assert_eq!((first.0.as_str(), &first.1), (cmd, &value));
+
+            assert!(!state.settle_account_command(ID, &first.2).await.unwrap());
+            assert_eq!(published.lock().unwrap().len(), 2);
+            let second = last_sent(&published);
+            assert_eq!((&second.0, &second.1), (&first.0, &first.1));
+            assert_ne!(second.2, first.2);
+
+            // After that the light is asked what it shows
+            assert!(state.settle_account_command(ID, &second.2).await.unwrap());
+            assert_eq!(published.lock().unwrap().len(), 2);
+        }
+
+        // An answered one is left at that
+        from_home_assistant(&state, ID, r#"{"state":"OFF"}"#).await;
+        let (_, _, transaction) = last_sent(&published);
+        state
+            .device_mut("H6072", ID)
+            .await
+            .note_account_report(Some(&transaction), true);
+        assert!(!state
+            .settle_account_command(ID, &transaction)
+            .await
+            .unwrap());
+        assert_eq!(published.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_command_is_left_alone_when_it_is_overtaken_or_the_setting_is_off() {
+        const ID: &str = "AC:C0:UN:TR:EP:EA:T0:02";
+        let state = Arc::new(State::new());
+        let published = account_light(&state, ID, true).await;
+        let dim = r#"{"state":"ON","brightness":20}"#;
+
+        from_home_assistant(&state, ID, dim).await;
+        let (_, _, transaction) = last_sent(&published);
+        // Such as a scene
+        drop(state.resolve_device_for_control_without_poll(ID).await);
+        assert!(state
+            .settle_account_command(ID, &transaction)
+            .await
+            .unwrap());
+        assert_eq!(published.lock().unwrap().len(), 1);
+
+        const OTHER: &str = "AC:C0:UN:TR:EP:EA:T0:03";
+        let published = account_light(&state, OTHER, false).await;
+        from_home_assistant(&state, OTHER, dim).await;
+        let (_, _, transaction) = last_sent(&published);
+        assert!(!state
+            .settle_account_command(OTHER, &transaction)
+            .await
+            .unwrap());
+        assert_eq!(published.lock().unwrap().len(), 1);
+        // But it is counted
+        let light = state.device_by_id(OTHER).await.unwrap();
+        assert_eq!(light.account_commands.answers().silent, 1);
+    }
+
+    #[tokio::test]
+    async fn a_light_that_goes_on_missing_commands_is_controlled_with_the_api_key() {
+        const ID: &str = "AC:C0:UN:TR:EP:EA:T0:04";
+        let state = Arc::new(State::new());
+        let published = account_light(&state, ID, true).await;
+        let (base_url, captured) = spawn_platform_control_mock().await;
+        state
+            .set_platform_client(GoveeApiClient::new_for_test("test-key", base_url))
+            .await;
+        {
+            let mut device = state.device_mut("H6072", ID).await;
+            device.set_http_device_info(
+                serde_json::from_value(serde_json::json!({
+                    "sku": "H6072",
+                    "device": ID,
+                    "deviceName": "Floor lamp",
+                    "type": "devices.types.light",
+                    "capabilities": [{
+                        "type": "devices.capabilities.on_off",
+                        "instance": "powerSwitch",
+                        "parameters": {"dataType": "ENUM", "options": [
+                            {"name": "on", "value": 1}, {"name": "off", "value": 0}
+                        ]}
+                    }],
+                }))
+                .unwrap(),
+            );
+        }
+        from_home_assistant(&state, ID, r#"{"state":"OFF"}"#).await;
+        assert_eq!(published.lock().unwrap().len(), 1);
+        assert_eq!(captured.lock().await.len(), 0);
+
+        state
+            .device_mut("H6072", ID)
+            .await
+            .account_commands
+            .missed(3, Default::default(), true, Instant::now())
+            .expect("it changes to the API key");
+        from_home_assistant(&state, ID, r#"{"state":"OFF"}"#).await;
+        assert_eq!(published.lock().unwrap().len(), 1);
+        assert_eq!(captured.lock().await.len(), 1);
     }
 
     #[test]

@@ -1,7 +1,9 @@
 //! The four commands for a whole light, whichever way they are sent
 
 use crate::lan_api::{DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice};
+use crate::service::command_check::Setting;
 use serde_json::{json, Value as JsonValue};
+use std::fmt::{Display, Formatter};
 use std::time::Duration;
 
 /// How long to hold out for the exact value before a near one will do
@@ -19,7 +21,51 @@ pub enum LampCommand {
     Colour(DeviceColor),
 }
 
+impl Display for LampCommand {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Power(true) => f.write_str("on"),
+            Self::Power(false) => f.write_str("off"),
+            Self::Brightness(_) => f.write_str("a brightness"),
+            Self::Kelvin(_) => f.write_str("a colour temperature"),
+            Self::Colour(_) => f.write_str("a colour"),
+        }
+    }
+}
+
 impl LampCommand {
+    /// Whether nothing is left to be done of `earlier` once this one is sent
+    pub fn replaces(self, earlier: Self) -> bool {
+        match self {
+            Self::Power(false) => true,
+            Self::Power(true) => matches!(earlier, Self::Power(_)),
+            Self::Brightness(_) => matches!(earlier, Self::Brightness(_)),
+            Self::Kelvin(_) | Self::Colour(_) => {
+                matches!(earlier, Self::Kelvin(_) | Self::Colour(_))
+            }
+        }
+    }
+
+    /// Whether it may go out once more, seconds later, without a report that
+    /// says it is needed. Never what could switch a light on: somebody may
+    /// have switched it off by hand.
+    pub fn may_be_repeated(self, lamp_is_on: bool) -> bool {
+        match self {
+            Self::Power(on) => !on,
+            Self::Brightness(_) | Self::Kelvin(_) | Self::Colour(_) => lamp_is_on,
+        }
+    }
+
+    /// What the light's next report is compared with, where it can be. A
+    /// brightness has to be a percentage for that.
+    pub fn checked_setting(self) -> Option<Setting> {
+        match self {
+            Self::Power(on) => Some(Setting::Power(on)),
+            Self::Brightness(percent) => Some(Setting::Brightness(percent)),
+            Self::Kelvin(_) | Self::Colour(_) => None,
+        }
+    }
+
     pub async fn send_over_lan(self, device: &LanDevice) -> anyhow::Result<()> {
         match self {
             Self::Power(on) => device.send_turn(on).await,

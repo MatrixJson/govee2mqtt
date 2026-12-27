@@ -1,3 +1,4 @@
+pub mod account_commands;
 pub mod account_login;
 pub mod command_check;
 pub mod coordinator;

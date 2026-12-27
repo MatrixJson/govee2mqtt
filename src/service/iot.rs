@@ -26,7 +26,14 @@ pub struct IotClient {
     client: mosquitto_rs::Client,
     /// Kept up to date by the subscriber loop, and shared with every clone
     connected: Arc<AtomicBool>,
+    /// Takes the messages in place of a broker
+    #[cfg(test)]
+    published: Option<Published>,
 }
+
+/// The `msg` of each message, in a test
+#[cfg(test)]
+pub(crate) type Published = Arc<std::sync::Mutex<Vec<JsonValue>>>;
 
 impl IotClient {
     /// Whether a command published now would reach Govee
@@ -43,9 +50,19 @@ impl IotClient {
             Self {
                 client,
                 connected: connected.clone(),
+                published: None,
             },
             connected,
         )
+    }
+
+    /// A client that keeps what it is told to publish to a device
+    #[cfg(test)]
+    pub(crate) fn recording_for_test(client: mosquitto_rs::Client) -> (Self, Published) {
+        let (mut iot, _) = Self::for_test(client);
+        let published = Published::default();
+        iot.published = Some(published.clone());
+        (iot, published)
     }
 
     pub fn is_device_compatible(&self, device: &DeviceEntry) -> bool {
@@ -63,15 +80,17 @@ impl IotClient {
     }
 
     /// A brightness is a percentage for most models, see
-    /// `Device::iot_brightness_to_send`
+    /// `Device::iot_brightness_to_send`. A light may answer with a report that
+    /// carries the same `transaction`, which has to be a new one.
     pub async fn send_lamp_command(
         &self,
         device: &DeviceEntry,
         command: LampCommand,
+        transaction: &str,
     ) -> anyhow::Result<()> {
         log::trace!("sending {command:?} to {}", device.device);
         let (cmd, data) = command.iot_message(&device.sku);
-        self.send_command(device, cmd, data)
+        self.send_command(device, cmd, data, transaction)
             .await
             .with_context(|| format!("sending {command:?} through AWS IoT"))
     }
@@ -81,12 +100,13 @@ impl IotClient {
         device: &DeviceEntry,
         cmd: &str,
         data: JsonValue,
+        transaction: &str,
     ) -> anyhow::Result<()> {
         let msg = json!({
             "cmd": cmd,
             "data": data,
             "cmdVersion": 0,
-            "transaction": new_transaction(),
+            "transaction": transaction,
             "type": 1,
         });
         self.publish(device, msg).await
@@ -94,6 +114,11 @@ impl IotClient {
 
     async fn publish(&self, device: &DeviceEntry, msg: JsonValue) -> anyhow::Result<()> {
         let device_topic = device.device_topic()?;
+        #[cfg(test)]
+        if let Some(published) = &self.published {
+            published.lock().unwrap().push(msg);
+            return Ok(());
+        }
         let payload = serde_json::to_string(&json!({ "msg": msg }))?;
         self.client
             .publish(device_topic, payload, QoS::AtMostOnce, false)
@@ -130,7 +155,8 @@ impl IotClient {
         commands: Vec<String>,
     ) -> anyhow::Result<()> {
         log::trace!("{cmd} for {} to {commands:?}", device.device);
-        self.send_command(device, cmd, json!({ "command": commands }))
+        let data = json!({ "command": commands });
+        self.send_command(device, cmd, data, &new_transaction())
             .await
     }
 
@@ -270,6 +296,8 @@ async fn connect_iot_client(
         .set_iot_client(IotClient {
             client: client.clone(),
             connected: connected.clone(),
+            #[cfg(test)]
+            published: None,
         })
         .await;
 
@@ -387,9 +415,24 @@ struct Packet {
     cmd: Option<String>,
     /// This is an embedded json string
     msg: Option<String>,
+    /// Of the command that this answers, if it does. Any other report has one
+    /// of its own.
+    #[serde(default, deserialize_with = "text_or_nothing")]
+    transaction: Option<String>,
     #[serde(deserialize_with = "state_with_repeated_keys")]
     state: StateUpdate,
     op: Option<OpData>,
+}
+
+/// Anything but text is left out, so that it cannot cost the whole packet
+fn text_or_nothing<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(match JsonValue::deserialize(deserializer)? {
+        JsonValue::String(text) => Some(text),
+        _ => None,
+    })
 }
 
 /// Reads the `state` object even when it repeats a key. The H7171 kettle sends
@@ -811,6 +854,7 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
         state.on = on;
         state_updated = true;
     }
+    device.note_account_report(packet.transaction.as_deref(), state_updated);
     device.check_commands(on, packet.state.brightness.map(|_| state.brightness));
     if state_updated {
         device.set_iot_device_status(state);
@@ -1001,7 +1045,7 @@ async fn run_iot_subscriber(
     Ok(())
 }
 
-fn new_transaction() -> String {
+pub(crate) fn new_transaction() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static LAST: AtomicU64 = AtomicU64::new(0);
     let now = std::time::SystemTime::now()
@@ -1090,6 +1134,32 @@ mod test {
         assert_eq!(packet.state.mode, Some(5));
         assert_eq!(packet.state.on_off, Some(0));
         assert_eq!(packet.state.brightness, Some(100));
+    }
+
+    #[test]
+    fn a_report_with_the_transaction_of_a_command_answers_it() {
+        use crate::service::account_commands::Due;
+        const ID: &str = "AA:BB:CC:DD:EE:FF:60:75";
+        let mut light = Device::new("H6072", ID);
+        let command = LampCommand::Power(false);
+        let mut settled_by = |transaction: JsonValue| {
+            light
+                .account_commands
+                .sent(ID, command, "v_1".to_string(), false);
+            let packet: Packet = serde_json::from_value(json!({
+                "sku": "H6072",
+                "device": ID,
+                "cmd": "status",
+                "transaction": transaction,
+                "state": {"onOff": 0}
+            }))
+            .unwrap();
+            merge_iot_packet(&mut light, "H6072", &packet);
+            light.account_commands.answer_is_due("v_1", true) == Due::Settled
+        };
+        assert!(settled_by(json!("v_1")));
+        assert!(!settled_by(json!("o_2")));
+        assert!(!settled_by(json!(3)), "and the report is still read");
     }
 
     /// Payloads without the field (e.g. relayed devStatus shapes) must not

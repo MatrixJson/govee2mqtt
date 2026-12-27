@@ -16,6 +16,7 @@ use crate::platform_api::{
     DeviceCapability, DeviceCapabilityState, DeviceParameters, DeviceType, HttpDeviceInfo,
     HttpDeviceState,
 };
+use crate::service::account_commands::{AccountCommands, Remedy, API_KEY_FOR};
 use crate::service::command_check::{CommandChecks, Route, Setting};
 use crate::service::quirks::{
     known_segment_count, known_wide_segments_from, resolve_quirk, LocalSegmentProtocol, Quirk,
@@ -66,6 +67,10 @@ pub const ZONE_LIGHT_POSITIONS: usize = 17;
 /// (such as H6159) or device ID, separated by commas. Some older lights
 /// accept those commands and ignore them.
 const NO_IOT_CONTROL_ENV_VAR: &str = "GOVEE_NO_IOT_CONTROL";
+
+/// Where the log sends the owner of a light that ignores commands
+const LIGHT_SETTINGS_URL: &str = "https://github.com/fleshinachair/govee2mqtt-revived/\
+     blob/main/docs/CONFIG.md#lights-that-ignore-commands";
 
 /// How a lamp that does not report its brightness as a percentage does so, to
 /// both the Platform API and AWS IoT
@@ -383,6 +388,9 @@ pub struct Device {
 
     /// Whether this light did what it was told
     pub command_checks: CommandChecks,
+    /// The same for what is sent through the Govee account, and what is done
+    /// about it
+    pub account_commands: AccountCommands,
     /// What its extra switches were last told
     toggle_requests: ToggleRequests,
 
@@ -739,6 +747,7 @@ impl Device {
         Self {
             sku: sku.into(),
             id: id.into(),
+            account_commands: AccountCommands::from_settings(),
             ..Self::default()
         }
     }
@@ -1748,7 +1757,10 @@ impl Device {
 
     /// Compares what the light itself just reported with the last commands
     pub(crate) fn check_commands(&mut self, on: Option<bool>, percent: Option<u8>) {
-        for missed in self.command_checks.reported(on, percent, Instant::now()) {
+        let now = Instant::now();
+        let mut missed_by_account = false;
+        for missed in self.command_checks.reported(on, percent, now) {
+            missed_by_account |= missed.route == Route::Iot;
             log::info!(
                 "{self} was told {} over {}, but reports {}. If nothing else changed it \
                  since, the light ignored the command",
@@ -1757,6 +1769,55 @@ impl Device {
                 missed.reported
             );
         }
+        if missed_by_account {
+            self.remedy_account_misses(now);
+        }
+    }
+
+    fn remedy_account_misses(&mut self, now: Instant) {
+        let in_a_row = self.command_checks.account_misses_in_a_row();
+        let tally = self.command_checks.account_tally();
+        let has_api_key = self.http_device_info.is_some();
+        match self
+            .account_commands
+            .missed(in_a_row, tally, has_api_key, now)
+        {
+            Some(Remedy::UseApiKey) => log::warn!(
+                "{self} did not follow {in_a_row} commands in a row that went through the \
+                 Govee account. Its commands use the API key for the next {} hours",
+                API_KEY_FOR.as_secs() / 3600
+            ),
+            Some(Remedy::SuggestSetting) => log::warn!(
+                "{self} did not follow {} of {} commands that went through the Govee \
+                 account. If it does not react at times, turn on the setting \
+                 repeat_missed_commands (GOVEE_REPEAT_MISSED_COMMANDS=true): {LIGHT_SETTINGS_URL}",
+                tally.not_followed,
+                tally.followed.saturating_add(tally.not_followed)
+            ),
+            Some(Remedy::SuggestApiKey) => log::warn!(
+                "{self} did not follow {in_a_row} commands in a row that went through the \
+                 Govee account. With a Govee API key they could go another way: \
+                 {LIGHT_SETTINGS_URL}"
+            ),
+            None => {}
+        }
+    }
+
+    /// Takes note of a message from the device over the Govee account.
+    /// `says_what_it_shows` is whether it has its power, brightness or colour.
+    pub(crate) fn note_account_report(
+        &mut self,
+        transaction: Option<&str>,
+        says_what_it_shows: bool,
+    ) {
+        self.account_commands
+            .reported(&self.id, transaction, says_what_it_shows);
+    }
+
+    /// Whether this light goes on missing what is sent through the Govee
+    /// account, so that the API key is used for now
+    pub fn uses_api_key_for_now(&self) -> bool {
+        self.account_commands.prefers_api_key(Instant::now())
     }
 
     /// Update the LAN device status information with what the device reported
@@ -2558,7 +2619,7 @@ impl Device {
     /// Indicate whether we require the platform API data in order
     /// to correctly report the device
     pub fn needs_platform_poll(&self) -> bool {
-        if !self.iot_api_supported() {
+        if !self.iot_api_supported() || self.uses_api_key_for_now() {
             return true;
         }
 
@@ -2577,7 +2638,7 @@ impl Device {
     }
 
     pub fn pollable_via_iot(&self) -> bool {
-        if !self.iot_api_supported() {
+        if !self.iot_api_supported() || self.uses_api_key_for_now() {
             return false;
         }
         let device_type = self.device_type();
@@ -3385,6 +3446,37 @@ mod test {
         light.set_http_device_state(power(1));
         let tally = light.command_checks.tallies()["power_platform"];
         assert_eq!((tally.followed, tally.not_followed), (1, 0));
+    }
+
+    #[test]
+    fn a_light_that_misses_three_commands_in_a_row_is_polled_like_one_without_iot() {
+        let mut light = Device::new("H6072", "AA:BB:CC:DD:EE:FF:60:76");
+        light.account_commands = AccountCommands::new(true);
+        light.set_http_device_info(
+            serde_json::from_value(serde_json::json!({
+                "sku": "H6072",
+                "device": "AA:BB:CC:DD:EE:FF:60:76",
+                "type": "devices.types.light",
+                "capabilities": []
+            }))
+            .unwrap(),
+        );
+        let long_ago = Instant::now()
+            .checked_sub(std::time::Duration::from_secs(30))
+            .expect("this machine has been up for longer");
+        for miss in 1..=3 {
+            assert!(!light.uses_api_key_for_now(), "miss {miss}");
+            assert!(light.pollable_via_iot());
+            light
+                .command_checks
+                .sent(Route::Iot, Setting::Power(false), long_ago);
+            light.check_commands(Some(true), None);
+        }
+        assert!(light.uses_api_key_for_now());
+        assert!(!light.pollable_via_iot());
+        assert!(light.needs_platform_poll());
+        // What only the account can do still goes through it
+        assert!(light.iot_api_supported());
     }
 
     /// Any other light may turn out like those too, for one source or both

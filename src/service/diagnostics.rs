@@ -3,6 +3,7 @@
 //! it is known not to identify the user. Anything else is replaced.
 
 use crate::platform_api::{DeviceCapability, DeviceCapabilityKind};
+use crate::service::account_commands::Answers;
 use crate::service::command_check::Tally;
 use crate::service::device::Device;
 use crate::service::quirks::resolve_quirk;
@@ -92,6 +93,8 @@ pub struct DeviceReport {
     /// How often a light did what it was told since the start, by setting and
     /// route
     pub commands: BTreeMap<&'static str, Tally>,
+    /// How often it answered a command that went through the Govee account
+    pub account_answers: Answers,
     pub capabilities: Vec<JsonValue>,
     pub readings: Vec<JsonValue>,
 }
@@ -273,6 +276,7 @@ fn describe(device: &Device) -> DeviceReport {
         has_lan_status: device.lan_device_status.is_some(),
         has_iot_status: device.iot_device_status.is_some(),
         commands: device.command_checks.tallies().clone(),
+        account_answers: device.account_commands.answers(),
         capabilities,
         readings,
     }
@@ -409,6 +413,8 @@ mod test {
 
         let report = serde_json::to_string(&describe(&light)).unwrap();
         let expected = r#""commands":{"brightness_lan":{"followed":1,"not_followed":0}}"#;
+        assert!(report.contains(expected), "{report}");
+        let expected = r#""account_answers":{"answered":0,"other_report":0,"silent":0}"#;
         assert!(report.contains(expected), "{report}");
     }
 

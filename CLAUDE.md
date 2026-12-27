@@ -217,6 +217,8 @@ once after 120 s when a sign-in failed right after a 2FA code was entered.
 | `src/service/iot.rs` | AWS IoT client and status subscriber |
 | `src/service/account_login.rs` | State of the account sign-in, and the hand-off of a 2FA code from the web page |
 | `src/service/command_check.rs` | Compares power and brightness commands with what the light reports next, and counts the result for the problem report |
+| `src/service/account_commands.rs` | Counts which lights answer a command sent through the account. With `GOVEE_REPEAT_MISSED_COMMANDS`, repeats what they miss or changes to the API key |
+| `src/service/lamp_command.rs` | Power, brightness, white and colour of a whole light, as sent over the LAN and AWS IoT |
 | `src/service/toggle_requests.rs` | Keeps showing what an extra switch was told until the device confirms it |
 | `src/service/coordinator.rs` | Per-device serialization of control, follow-up poll |
 | `src/service/diagnostics.rs` | The sanitized "Report a problem" data. It ends up in public issues: add only approved items |

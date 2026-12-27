@@ -234,9 +234,28 @@ affected. Remove it from the list to bring it back.
 
 ## Lights that ignore commands
 
-Some older lights without LAN control accept commands sent over AWS IoT and do
-nothing. You can have chosen devices controlled through the Platform API
-instead, and keep your account for Tap-to-Run and room names.
+A light without LAN control gets its commands through your Govee account (AWS
+IoT). Some of them get lost, and some older lights accept them and do nothing.
+The log says so when it notices that a light often misses commands.
+
+|ENV|App Config|Default|Purpose|
+|---|----------|-------|-------|
+|`GOVEE_REPEAT_MISSED_COMMANDS=true`|`repeat_missed_commands`|*(off)*|Send a command again that a light did not answer, and use the API key for a light that goes on missing them|
+
+* A command is sent once more after 5 seconds. This is only done for a light that
+  has answered one before, as many never do.
+* Nothing is repeated that could switch a light on: "on" never is, and a colour or
+  brightness only while the light is on.
+* A light that does not follow three commands in a row is controlled with the API
+  key for the next 24 hours, which is slower. Then the account is tried again.
+  Without an API key it stays with the account.
+* Lights with LAN control are not affected. What they miss is always sent again.
+
+This is new, and few models have been tried. **Report a problem** on the web page
+lists how often each light answered (`account_answers`), which helps.
+
+If a light never reacts through the account, have it always controlled with the
+API key, and keep your account for Tap-to-Run and room names:
 
 |ENV|App Config|Default|Purpose|
 |---|----------|-------|-------|
