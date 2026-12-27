@@ -1,5 +1,15 @@
 # Changelog
 
+## Eighty-ninth pre-release
+
+- H7105 and H7107 tower fans: oscillation works. Needs your Govee email and password
+- H7026 string lights: bulbs 17 to 30 can be set one by one
+- H6022 and H612F: music effects no longer go through Govee's API key service, which left the H6022 dark
+- H7076 wall light: 4 segments instead of 15, as the others do nothing. Their entities go away
+- H7124 air purifier: a switch for the display light. Needs your Govee email and password
+
+Not tried on real devices with this bridge yet. Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Eighty-eighth pre-release
 
 - H60A1: the two experimental switches for the panel and the ring are gone, as they did nothing on the lamp. The FAQ explains how to light both

@@ -66,6 +66,18 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the eighty-ninth pre-release. All but the H7076 need your Govee account
+signed in; for the H7026, H6022 and H612F, LAN control will do as well:
+
+| You have | Try | Tell us |
+|---|---|---|
+| An H7105 or H7107 tower fan | Oscillation on and off, from Home Assistant and from the Govee app | Whether the fan follows, keeps its swing angle, and the switch follows the app |
+| H7026 string lights | A colour for bulb 17 and for bulb 30, then a brightness for one of them | Whether only that bulb changes |
+| An H6022 | `Music: Spectrum`, then `Music: Rolling` | Whether the lamp stays lit, and whether each is the one that the Govee app calls by that name |
+| An H612F | Each `Music:` effect | Whether the strip reacts to sound |
+| An H7076 | Segments 1 to 4 | Which part of the light each one is, and whether any part is missing |
+| An H7124 | The display light switch | Whether the display goes dark and comes back |
+
 New in the eighty-eighth pre-release:
 
 | You have | Try | Tell us |

@@ -37,7 +37,20 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: eighty-eighth pre-release
+## Status: eighty-ninth pre-release
+
+On 2026-12-27: five models from what other Govee integrations found out
+(lasswellt/govee-homeassistant, Kosztyk/govee_native, homebridge-govee).
+`frame_switches.rs` holds switches that a device takes only as a frame through the
+account (H7105/H7107 oscillation, wez/govee2mqtt#709; H7124 display). The H7026
+reaches bulbs 17 to 30 with a 32-bit mask (wez/govee2mqtt#733), the H6022 and H612F
+take music styles as a frame (wez/govee2mqtt#442), and the H7076 has 4 segments.
+Held back: separate outlets on the H5160 and H5161, as nobody has confirmed which
+switch is which socket.
+
+---
+
+## Earlier status: eighty-eighth pre-release
 
 On 2026-12-27: a health check for the standalone image
 (fleshinachair/govee2mqtt-revived#84): `govee health` asks `/api/health`

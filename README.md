@@ -219,6 +219,15 @@ Fixes adapted from other forks of wez/govee2mqtt:
 * [BrianCompau](https://github.com/BrianCompau): H6004, H6008, H6009 and H612B
 * [kk-sonata](https://github.com/kk-sonata): slow LAN commands
 
+Found out in other Govee integrations, and written anew here:
+
+* [lasswellt/govee-homeassistant](https://github.com/lasswellt/govee-homeassistant)
+  and the owners who tested there: H7107 oscillation, single bulbs of the H7026,
+  music styles of the H6022 and H612F, and the segments of the H7076
+* [Kosztyk/govee_native](https://github.com/Kosztyk/govee_native): the display light
+  of the H7124
+* [homebridge-govee](https://github.com/bwp91/homebridge-govee/): H7105 oscillation
+
 Authors of open upstream pull requests applied here:
 
 * [UPEngineer](https://github.com/UPEngineer): Tap-to-Run shortcuts

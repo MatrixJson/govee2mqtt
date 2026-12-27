@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): eighty-eighth pre-release
+# Govee to MQTT (Revived): eighty-ninth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,38 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the eighty-eighth pre-release
+
+Five models gain something that owners worked out in two other projects,
+[lasswellt/govee-homeassistant](https://github.com/lasswellt/govee-homeassistant)
+and [Kosztyk/govee_native](https://github.com/Kosztyk/govee_native). Thank you to
+both, and to the owners who tested there. Each fix is limited to the models named.
+
+* **H7105 and H7107 tower fans: oscillation works.** Govee's API key service says
+  "success", but the fan does nothing, and one owner's fan even dropped off the
+  Wi-Fi (wez#709). The command now goes through your Govee account, the way the
+  Govee app sends it. It keeps the swing angle that you set in the app, and the
+  switch follows the app and the remote. An owner confirmed these commands on an
+  H7107. **Needs your Govee email and password.**
+* **H7026 string lights: bulbs 17 to 30 can be set one by one.** Until now a colour
+  for one of them coloured the whole string (wez#733). An owner set bulbs 2, 15, 17
+  and 30 this way. These bulbs have no brightness of their own yet, so the bridge
+  darkens their colour instead. Needs your Govee email and password, or the light on
+  the LAN.
+* **H6022 and H612F: music effects.** With Govee's API key service the H6022 went
+  dark in music mode (wez#442), and the H612F did nothing. An H6022 owner confirmed
+  that the new way keeps the lamp lit. **Nobody has tried it on an H612F yet.** On
+  the H6022, tell us if Spectrum and Rolling are swapped: the sources disagree.
+  Needs your Govee email and password, or the light on the LAN.
+* **H7076 wall light: 4 segments instead of 15.** An owner tried them all, and the
+  other 11 do nothing. Their entities go away. If yours has more that work, set
+  [`segment_counts`](docs/CONFIG.md) and tell us.
+* **H7124 air purifier: a switch for the display light.** Tested on two units in
+  Govee Native. **Needs your Govee email and password.**
+
+**None of this has been tried on a real device with this bridge yet.** All other
+models work as before.
 
 ## New since the eighty-seventh pre-release
 
