@@ -2063,9 +2063,48 @@ impl Device {
                 }
             }
         }
+        if self.leaves_out_known_power(&state) {
+            log::info!("The Platform API state for {self} leaves out whether it is on");
+            self.merge_http_device_state(state);
+            return;
+        }
         self.http_device_state.replace(state);
         self.last_http_device_state_update.replace(Utc::now());
         self.clear_scene_if_light_powered_off(self.compute_http_device_state());
+    }
+
+    /// Whether a state reply of the Platform API is incomplete: it does not
+    /// mention the power, which an earlier one did. A power that is not known
+    /// is shown as off, so taking such a reply as the whole state would switch
+    /// a lit light off in Home Assistant. A device that Govee calls offline
+    /// goes on being shown as off.
+    fn leaves_out_known_power(&self, state: &HttpDeviceState) -> bool {
+        let is_offline = state
+            .capability_by_instance("online")
+            .is_some_and(|cap| cap.state.pointer("/value") == Some(&false.into()));
+        let was_known = self
+            .get_state_capability_by_instance("powerSwitch")
+            .is_some_and(|cap| cap.state.pointer("/value").is_some_and(|v| v.is_u64()));
+        was_known && !is_offline && state.capability_by_instance("powerSwitch").is_none()
+    }
+
+    /// Takes over what an incomplete reply does mention. The rest keeps its
+    /// last known value, and the state its time, so that a newer report over
+    /// the LAN or AWS IoT still counts for more.
+    fn merge_http_device_state(&mut self, state: HttpDeviceState) {
+        let Some(known) = &mut self.http_device_state else {
+            return;
+        };
+        for cap in state.capabilities {
+            let known_cap = known
+                .capabilities
+                .iter_mut()
+                .find(|c| c.instance.eq_ignore_ascii_case(&cap.instance));
+            match known_cap {
+                Some(known_cap) => *known_cap = cap,
+                None => known.capabilities.push(cap),
+            }
+        }
     }
 
     /// Apply a control request that the Platform API reported as
@@ -3805,6 +3844,77 @@ mod test {
     }
 
     use super::*;
+
+    /// A state reply of the Platform API with these values
+    fn platform_reply(values: &[(&str, serde_json::Value)]) -> HttpDeviceState {
+        let capabilities: Vec<_> = values
+            .iter()
+            .map(|(instance, value)| {
+                serde_json::json!({
+                    "type": "devices.capabilities.range",
+                    "instance": instance,
+                    "state": {"value": value},
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "sku": "H6000", "device": "AA:BB:CC:DD:EE:FF:00:14", "capabilities": capabilities,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_reply_that_leaves_out_the_power_does_not_turn_a_light_off() {
+        let mut light = Device::new("H6000", "AA:BB:CC:DD:EE:FF:00:14");
+        light.set_http_device_state(platform_reply(&[
+            ("online", true.into()),
+            ("powerSwitch", 1.into()),
+            ("brightness", 40.into()),
+        ]));
+        light.set_active_scene(Some("Aurora"));
+
+        // What it does mention is taken over
+        light.set_http_device_state(platform_reply(&[
+            ("online", true.into()),
+            ("brightness", 70.into()),
+            ("gradientToggle", 1.into()),
+        ]));
+        let state = light.device_state().unwrap();
+        assert!(state.on && state.on_known);
+        assert_eq!(state.brightness, 70);
+        assert_eq!(state.scene.as_deref(), Some("Aurora"));
+        assert!(light
+            .get_state_capability_by_instance("gradientToggle")
+            .is_some());
+
+        // A light that was switched off since is not switched on by it
+        light.set_iot_device_status(LanDeviceStatus::default());
+        light.set_http_device_state(platform_reply(&[("brightness", 70.into())]));
+        assert!(!light.device_state().unwrap().on);
+
+        // The next complete reply counts in full again
+        light.set_http_device_state(platform_reply(&[("powerSwitch", 1.into())]));
+        assert!(light.device_state().unwrap().on);
+        assert!(light
+            .get_state_capability_by_instance("gradientToggle")
+            .is_none());
+    }
+
+    /// These were shown as off before, which automations may rely on
+    #[test]
+    fn an_offline_light_and_one_without_a_known_power_are_still_shown_as_off() {
+        let mut light = Device::new("H6000", "AA:BB:CC:DD:EE:FF:00:14");
+        light.set_http_device_state(platform_reply(&[("brightness", 40.into())]));
+        light.set_http_device_state(platform_reply(&[("brightness", 70.into())]));
+        let state = light.device_state().unwrap();
+        assert!(!state.on && !state.on_known);
+        assert_eq!(state.brightness, 70);
+
+        light.set_http_device_state(platform_reply(&[("powerSwitch", 1.into())]));
+        assert!(light.device_state().unwrap().on);
+        light.set_http_device_state(platform_reply(&[("online", false.into())]));
+        assert!(!light.device_state().unwrap().on);
+    }
 
     #[test]
     fn a_ceiling_fan_is_asked_for_its_report_until_it_has_sent_one() {
