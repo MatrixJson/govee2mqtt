@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): ninety-first pre-release
+# Govee to MQTT (Revived): ninety-second pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -29,6 +29,27 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the ninety-first pre-release
+
+* **H6602 sync box: a scene picked in the Govee app shows up in Home Assistant**,
+  within about a minute. Written by brianegge, who tried it on their own box (#85).
+  Needs your Govee email and password. It does not use your API key's request limit,
+  and no other model is asked.
+* **H6602 and H7145: what only the API key service reports stays up to date.** Both
+  are asked for a report every minute, the H7145 for its Tank Empty sensor since the
+  seventy-third pre-release. That kept the bridge from reading the API key service
+  every 15 minutes, as it does for other devices.
+* **One scene list that fails no longer costs a light all of its effects.** Govee
+  keeps DIY scenes on a list of their own. If either list could not be read, the
+  light could be left without effects. Now you get those of the other list.
+* **A light that is on no longer shows as off** when Govee's reply leaves out whether
+  it is on.
+
+The last two were found in
+[govee2mqtt-extended](https://github.com/florianhorner/govee2mqtt-extended). Nobody
+has reported them here, and only the scene of the H6602 has been tried on a real
+device.
 
 ## New since the ninetieth pre-release
 

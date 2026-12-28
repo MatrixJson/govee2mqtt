@@ -66,6 +66,13 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the ninety-second pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| An H6602 sync box, with the Govee account signed in | Pick a scene in the Govee app, then switch the box off | Whether Home Assistant names the scene within a minute or so, whether the box still shows off a few minutes later, and whether its brightness matches the app |
+| An H7145 humidifier, with the Govee account and an API key | Change something in the Govee app | Whether Home Assistant follows within 15 minutes |
+
 New in the ninety-first pre-release. For lights without LAN control, with your
 Govee account signed in:
 

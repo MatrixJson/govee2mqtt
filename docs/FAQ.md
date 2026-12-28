@@ -207,8 +207,9 @@ to Govee's cloud. This needs the Govee account login (`GOVEE_EMAIL` and
 with the phone's Bluetooth on, the app talks to a nearby light directly and
 nothing is reported. A scene started through Govee's cloud API by something
 other than the bridge, such as a voice assistant or another integration, is not
-named either. It has been confirmed on the H2800 only. On a light that
-does not report its scene, or reports it differently, a scene set from the app
+named either. It has been confirmed on the H2800 only. The H6602 sync box is
+asked for its scene once a minute, so there the app may use Bluetooth. On a light
+that does not report its scene, or reports it differently, a scene set from the app
 stays unknown until the light is next changed through the bridge.
 
 These buttons are not in the original `wez/govee2mqtt`; see the

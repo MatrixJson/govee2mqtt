@@ -210,6 +210,8 @@ Contributions to this fork:
   ([#6](https://github.com/fleshinachair/govee2mqtt-revived/pull/6)), and
   music palettes for the H7025, H61E5 and H8057
   ([#8](https://github.com/fleshinachair/govee2mqtt-revived/pull/8))
+* [Brian Egge](https://github.com/brianegge): the H6602's scenes
+  ([#85](https://github.com/fleshinachair/govee2mqtt-revived/pull/85))
 
 Fixes adapted from other forks of wez/govee2mqtt:
 

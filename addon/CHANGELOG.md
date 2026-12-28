@@ -1,5 +1,14 @@
 # Changelog
 
+## Ninety-second pre-release
+
+- H6602 sync box: a scene picked in the Govee app shows up in Home Assistant within about a minute. Needs your Govee email and password
+- H6602 and H7145: what only the API key service reports stays up to date
+- A list of scenes that Govee fails to send no longer costs a light all of its effects
+- A light that is on no longer shows as off when Govee's reply leaves out whether it is on
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Ninety-first pre-release
 
 - New setting Repeat Missed Commands, off by default, for lights without LAN control that do not react at times: sends a missed command once more, and uses your API key for a light that goes on missing them

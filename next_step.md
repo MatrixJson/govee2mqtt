@@ -37,7 +37,18 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: ninety-first pre-release
+## Status: ninety-second pre-release
+
+On 2026-12-28: the H6602's scene (fleshinachair/govee2mqtt-revived#85, by brianegge),
+and three fixes. `Device::regular_poll_updated` keeps the Platform API poll of a
+device that is asked every minute: add any further such model there. `SceneCaps`
+offers the scenes of one of Govee's lists while the other fails. A Platform API
+state without the power is merged (`leaves_out_known_power`). The last two cases come
+from govee2mqtt-extended; its commits are read up to `219fda0`.
+
+---
+
+## Earlier status: ninety-first pre-release
 
 On 2026-12-27: `GOVEE_REPEAT_MISSED_COMMANDS`, off by default
 (`service/account_commands.rs`). `LampCommand` in `service/lamp_command.rs` is now
@@ -1009,8 +1020,9 @@ block rules for the program, so it says nothing about the lights.
 - #739 invalidates the account login when the shortcut call returns 401. If
   Govee rejects only that endpoint for an account, this causes repeated logins.
   Watch tester logs, especially on 2FA accounts.
-- #722 treats only a 400 as "no scenes". Other errors still fail the whole
-  list, deliberately, so that a partial list is never cached on a device.
+- #722 treats only a 400 as "no scenes". After any other error the scenes of the
+  other list are offered. Such a partial list is asked for again, and never
+  replaces a whole one.
 - #723: replacing a dead IoT client destroys the old mosquitto client. That has
   not run on Linux or against AWS. Its TLS test, which asserts how
   libmosquitto behaves, passes on Windows and Linux.
