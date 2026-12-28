@@ -414,14 +414,27 @@ impl GoveeApiClient {
         }
     }
 
-    pub async fn get_scene_caps(
-        &self,
-        device: &HttpDeviceInfo,
-    ) -> anyhow::Result<Vec<DeviceCapability>> {
+    /// The scenes of a device from all sources. Govee has two lists for a
+    /// device. When one cannot be had, the scenes of the other still count.
+    pub async fn get_scene_caps(&self, device: &HttpDeviceInfo) -> anyhow::Result<SceneCaps> {
         let mut result = vec![];
 
-        let scene_caps = self.get_device_scenes(device).await?;
-        let diy_caps = self.get_device_diy_scenes(device).await?;
+        let scenes = self.get_device_scenes(device).await;
+        let diy_scenes = self.get_device_diy_scenes(device).await;
+        let (scene_caps, diy_caps, missing) = match (scenes, diy_scenes) {
+            (Ok(scenes), Ok(diy)) => (scenes, diy, None),
+            (Ok(scenes), Err(err)) => (scenes, vec![], Some(err.context("list of DIY scenes"))),
+            (Err(err), Ok(diy)) => (vec![], diy, Some(err.context("list of scenes"))),
+            (Err(err), Err(_)) => return Err(err),
+        };
+        if let Some(err) = &missing {
+            log::warn!(
+                "Some scenes of {name} ({sku} {id}) are missing for now: {err:#}",
+                name = device.device_name,
+                sku = device.sku,
+                id = device.device
+            );
+        }
         let undoc_caps =
             match GoveeUndocumentedApi::synthesize_platform_api_scene_list(&device.sku).await {
                 Ok(caps) => caps,
@@ -468,16 +481,28 @@ impl GoveeApiClient {
             }
         }
 
-        Ok(result)
+        Ok(SceneCaps {
+            caps: result,
+            missing,
+        })
     }
 
     pub async fn list_scene_names(&self, device: &HttpDeviceInfo) -> anyhow::Result<Vec<String>> {
+        Ok(self.scene_names(device).await?.0)
+    }
+
+    /// The names of the scenes, and whether that is all of them: `false` while
+    /// one of Govee's lists cannot be had
+    pub async fn scene_names(
+        &self,
+        device: &HttpDeviceInfo,
+    ) -> anyhow::Result<(Vec<String>, bool)> {
         let mut result = vec![];
 
-        let caps = self
+        let SceneCaps { caps, missing } = self
             .get_scene_caps(device)
             .await
-            .context("list_scene_names: get_scene_caps")?;
+            .context("scene_names: get_scene_caps")?;
         result.extend(offered_scene_names(&caps)?);
 
         // Add in music modes
@@ -498,7 +523,7 @@ impl GoveeApiClient {
         // Empty is a no-scene state, not an executable scene name.
         result.retain(|name| !name.is_empty());
 
-        Ok(sort_and_dedup_scenes(result))
+        Ok((sort_and_dedup_scenes(result), missing.is_none()))
     }
 
     pub async fn set_scene_by_name(
@@ -546,8 +571,8 @@ impl GoveeApiClient {
         // A scene wins over a snapshot of the same name, so the scene catalog
         // is searched before settling for a snapshot
         let snapshot = scene_value_from_capabilities(&device.capabilities, scene, true);
-        let caps = match self.get_scene_caps(device).await {
-            Ok(caps) => caps,
+        let SceneCaps { caps, missing } = match self.get_scene_caps(device).await {
+            Ok(scenes) => scenes,
             Err(err) => match snapshot {
                 Some((capability, value)) => {
                     return self.control_device(device, capability, value).await;
@@ -560,6 +585,9 @@ impl GoveeApiClient {
             .or_else(|| scene_value_from_capabilities(&caps, scene, true))
         {
             return self.control_device(device, capability, value).await;
+        }
+        if let Some(err) = missing {
+            return Err(err.context(format!("Scene '{scene}' may be on a list that is missing")));
         }
         anyhow::bail!("Scene '{scene}' is not available for this device");
     }
@@ -758,6 +786,14 @@ impl GoveeApiClient {
         )
         .await
     }
+}
+
+/// See [`GoveeApiClient::get_scene_caps`]
+#[derive(Debug, Default)]
+pub struct SceneCaps {
+    pub caps: Vec<DeviceCapability>,
+    /// Why one of Govee's lists is missing, if one is
+    pub missing: Option<anyhow::Error>,
 }
 
 #[derive(Deserialize, Serialize, Debug)]
@@ -2508,23 +2544,7 @@ pub(crate) mod test {
                     device: "scene-catalog-fixture".to_string(),
                     device_name: "Scene catalog fixture".to_string(),
                     device_type: DeviceType::Light,
-                    capabilities: vec![DeviceCapability {
-                        kind: DeviceCapabilityKind::DynamicScene,
-                        instance: "lightScene".to_string(),
-                        parameters: Some(DeviceParameters::Enum {
-                            options: names
-                                .iter()
-                                .enumerate()
-                                .map(|(index, name)| EnumOption {
-                                    name: (*name).to_string(),
-                                    value: json!(index + 1),
-                                    extras: HashMap::new(),
-                                })
-                                .collect(),
-                        }),
-                        alarm_type: None,
-                        event_state: None,
-                    }],
+                    capabilities: vec![Self::scenes(names)],
                 },
                 client: GoveeApiClient::new_for_test("test-key", base_url),
                 keys: vec![],
@@ -2564,14 +2584,41 @@ pub(crate) mod test {
         }
 
         pub(crate) async fn fail_platform_refresh(&self) {
-            let key = format!("scene-list-{}-{}", self.info.sku, self.info.device);
+            self.answer("scene-list", None).await;
+        }
+
+        /// What Govee's list of scenes (`scene-list`) or of DIY scenes
+        /// (`scene-list-diy`) says from now on. `None` is a request that fails.
+        pub(crate) async fn answer(&self, list: &str, names: Option<&[&str]>) {
+            let key = format!("{list}-{}-{}", self.info.sku, self.info.device);
             crate::cache::invalidate_key("http-api", &key).expect("replace fixture key");
             let result =
                 cache_get::<Vec<DeviceCapability>, _>(Self::options("http-api", &key), async {
-                    anyhow::bail!("scene catalog fixture refresh failure")
+                    let names = names.context("scene catalog fixture refresh failure")?;
+                    Ok(CacheComputeResult::Value(vec![Self::scenes(names)]))
                 })
                 .await;
-            assert!(result.is_err(), "seed a cached upstream failure");
+            assert_eq!(result.is_ok(), names.is_some(), "seed the answer");
+        }
+
+        fn scenes(names: &[&str]) -> DeviceCapability {
+            DeviceCapability {
+                kind: DeviceCapabilityKind::DynamicScene,
+                instance: "lightScene".to_string(),
+                parameters: Some(DeviceParameters::Enum {
+                    options: names
+                        .iter()
+                        .enumerate()
+                        .map(|(index, name)| EnumOption {
+                            name: (*name).to_string(),
+                            value: json!(index + 1),
+                            extras: HashMap::new(),
+                        })
+                        .collect(),
+                }),
+                alarm_type: None,
+                event_state: None,
+            }
         }
 
         /// Puts another scene library in the response cache for this model
@@ -2631,6 +2678,46 @@ pub(crate) mod test {
                 .unwrap()
                 .is_empty());
         }
+    }
+
+    /// Govee has refused the DIY scenes of a group whose other scenes it lists
+    #[tokio::test]
+    async fn a_scene_list_that_fails_does_not_cost_a_device_its_other_scenes() {
+        let fixture = SceneCatalogFixture::new(&["Snapshot"], vec![]).await;
+        let names = || fixture.client.scene_names(&fixture.info);
+
+        fixture.answer("scene-list", Some(&["Bonfire"])).await;
+        fixture.answer("scene-list-diy", None).await;
+        let (listed, all) = names().await.unwrap();
+        assert_eq!(
+            (listed, all),
+            (vec!["Bonfire".into(), "Snapshot".into()], false)
+        );
+
+        // A scene that is on neither list may be on the one that is missing
+        let err = fixture
+            .client
+            .set_scene_by_name(&fixture.info, "Mine")
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("refresh failure"), "{err:#}");
+
+        fixture.answer("scene-list", None).await;
+        fixture.answer("scene-list-diy", Some(&["Mine"])).await;
+        let (listed, all) = names().await.unwrap();
+        assert_eq!(
+            (listed, all),
+            (vec!["Mine".into(), "Snapshot".into()], false)
+        );
+
+        fixture.answer("scene-list", Some(&["Bonfire"])).await;
+        let (listed, all) = names().await.unwrap();
+        assert_eq!(listed, ["Bonfire", "Mine", "Snapshot"]);
+        assert!(all);
+
+        fixture.answer("scene-list", None).await;
+        fixture.answer("scene-list-diy", None).await;
+        assert!(names().await.is_err());
     }
 
     #[tokio::test]

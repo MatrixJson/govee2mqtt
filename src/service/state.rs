@@ -51,6 +51,8 @@ pub struct SceneCatalogCategory {
 pub struct SceneCatalogCache {
     /// Platform-capability fingerprint at fetch time. Used to detect when platform
     /// device metadata has arrived/changed so a cached catalog can be refreshed.
+    /// `None` too while one of Govee's scene lists is missing, so that it is asked
+    /// for again. The response cache keeps that to once in five minutes.
     pub platform_signature: Option<String>,
     pub categories: Vec<SceneCatalogCategory>,
 }
@@ -3090,6 +3092,18 @@ impl State {
             let (names_by_code, with_speed) =
                 self.index_scene_library(device, &catalog.categories).await;
             let mut canonical = self.device_mut(&device.sku, &device.id).await;
+            // One without some of its scenes does not replace a whole one
+            if catalog.platform_signature.is_none() {
+                let mut whole = canonical
+                    .scene_catalog_cache()
+                    .filter(|cached| cached.platform_signature.is_some())
+                    .map(|cached| cached.categories.clone())
+                    .unwrap_or_default();
+                retain_executable_scenes(&mut whole);
+                if !whole.is_empty() {
+                    return Ok(whole);
+                }
+            }
             canonical.set_scene_catalog(catalog.clone());
             canonical.set_scene_names_by_code(names_by_code);
             canonical.set_effects_with_speed(with_speed);
@@ -3114,7 +3128,10 @@ impl State {
             self.get_platform_client().await,
             device.http_device_info.as_ref(),
         ) {
-            (Some(client), Some(info)) => client.get_scene_caps(info).await.unwrap_or_default(),
+            (Some(client), Some(info)) => {
+                let scenes = client.get_scene_caps(info).await;
+                scenes.unwrap_or_default().caps
+            }
             _ => vec![],
         };
         // Matched to the library as `library_effect` will when sending
@@ -3296,10 +3313,11 @@ impl State {
             device.http_device_info.as_ref(),
         ) {
             (Some(client), Some(info)) if !device.avoid_platform_api() => {
-                client.get_scene_caps(info).await.unwrap_or_else(|err| {
+                let scenes = client.get_scene_caps(info).await.unwrap_or_else(|err| {
                     log::debug!("Scene list of {device} for LAN: {err:#}");
-                    vec![]
-                })
+                    Default::default()
+                });
+                scenes.caps
             }
             _ => vec![],
         };
@@ -3368,7 +3386,7 @@ impl State {
     /// Fetches the scene catalog from the Govee API (no caching).
     async fn fetch_scene_catalog(&self, device: &Device) -> anyhow::Result<SceneCatalogCache> {
         let platform_client = self.get_platform_client().await;
-        let platform_signature = platform_client
+        let mut platform_signature = platform_client
             .as_ref()
             .and_then(|_| scene_platform_signature(device));
 
@@ -3380,7 +3398,11 @@ impl State {
         // alone: it never hides a controllable scene and never loses a thumbnail that exists.
         if let Some(client) = platform_client {
             if let Some(info) = &device.http_device_info {
-                let names = sort_and_dedup_scenes(client.list_scene_names(info).await?);
+                let (names, has_all) = client.scene_names(info).await?;
+                if !has_all {
+                    platform_signature = None;
+                }
+                let names = sort_and_dedup_scenes(names);
                 if !names.is_empty() {
                     let media = scene_media_by_name(&device.sku).await;
                     return Ok(SceneCatalogCache {
@@ -3436,6 +3458,18 @@ impl State {
             platform_signature,
             categories: vec![],
         })
+    }
+
+    /// Whether the scenes in hand may not be all of the scenes that the device
+    /// has now, as one of Govee's lists could not be had
+    pub async fn lacks_scenes(&self, device_id: &str) -> bool {
+        let Some(device) = self.device_by_id(device_id).await else {
+            return false;
+        };
+        match device.scene_catalog_cache() {
+            Some(catalog) => self.should_refresh_scene_catalog(&device, catalog).await,
+            None => false,
+        }
     }
 
     async fn should_refresh_scene_catalog(
@@ -5328,6 +5362,43 @@ mod tests {
             None,
             "a failed refresh must not adopt a successful-refresh signature"
         );
+    }
+
+    #[tokio::test]
+    async fn scenes_without_their_diy_list_are_offered_until_it_is_back() {
+        let fixture = SceneCatalogFixture::new(&[], vec![]).await;
+        let (state, device) = state_with_scene_fixture(&fixture).await;
+        let scenes = || async { state.device_list_scenes(&device).await.unwrap() };
+
+        fixture.answer("scene-list", Some(&["Bonfire"])).await;
+        fixture.answer("scene-list-diy", None).await;
+        assert_eq!(scenes().await, ["Bonfire"]);
+        assert!(state.lacks_scenes(&device.id).await);
+
+        // No restart is needed once Govee sends it again
+        fixture.answer("scene-list-diy", Some(&["Mine"])).await;
+        assert_eq!(scenes().await, ["Bonfire", "Mine"]);
+        assert!(!state.lacks_scenes(&device.id).await);
+
+        // Changed metadata makes the bridge read the lists again. If one fails
+        // then, the whole catalog stays.
+        fixture.answer("scene-list-diy", None).await;
+        let mut info = fixture.info.clone();
+        let mut snapshot = info.capabilities[0].clone();
+        snapshot.instance = "snapshot".to_string();
+        info.capabilities.push(snapshot);
+        state
+            .device_mut(&device.sku, &device.id)
+            .await
+            .set_http_device_info(info);
+        for _ in 0..2 {
+            assert_eq!(scenes().await, ["Bonfire", "Mine"]);
+            assert!(state.lacks_scenes(&device.id).await);
+        }
+
+        fixture.answer("scene-list-diy", Some(&["Yours"])).await;
+        assert_eq!(scenes().await, ["Bonfire", "Yours"]);
+        assert!(!state.lacks_scenes(&device.id).await);
     }
 
     #[tokio::test]
