@@ -1540,6 +1540,19 @@ impl Device {
         self.last_scene_poll.replace(Utc::now());
     }
 
+    /// The age of this decides when the regular poll is due. For most devices
+    /// it is the newest state of any source. One that is itself asked every
+    /// minute always has a new state, which would put off the Platform API
+    /// poll for good, and with it all that only that API reports. There the
+    /// Platform API's own state counts.
+    pub fn regular_poll_updated(&self) -> Option<DateTime<Utc>> {
+        let is_asked_every_minute = self.reports_tank_water() || self.reports_scene_when_asked();
+        if is_asked_every_minute && self.needs_platform_poll() {
+            return self.last_http_device_state_update;
+        }
+        self.device_state().map(|state| state.updated)
+    }
+
     pub fn set_kettle_base_status(&mut self, status: NotifyKettleBaseStatus) {
         let was_off_base = self
             .kettle_base_status

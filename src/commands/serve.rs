@@ -143,10 +143,9 @@ async fn poll_single_device(state: &StateHandle, device: &Device) -> anyhow::Res
         return Ok(());
     }
 
-    let device_state = device.device_state();
-    let needs_update = match &device_state {
+    let needs_update = match device.regular_poll_updated() {
         None => true,
-        Some(state) => now - state.updated > poll_interval,
+        Some(updated) => now - updated > poll_interval,
     };
 
     if !needs_update {
@@ -885,5 +884,90 @@ mod sign_in_test {
             .unwrap();
 
         assert_eq!(login.status().state, LoginPhase::Retrying);
+    }
+}
+
+#[cfg(test)]
+mod poll_test {
+    use super::*;
+    use crate::lan_api::DeviceStatus;
+    use crate::service::state::State;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Stands in for the Platform API: answers every state request with a
+    /// device that is on, and counts them
+    async fn state_server() -> (GoveeApiClient, Arc<AtomicUsize>) {
+        use axum::routing::post;
+        use axum::{Json, Router};
+
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let app = Router::new().route(
+            "/router/api/v1/device/state",
+            post(move |Json(request): Json<serde_json::Value>| async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                Json(json!({
+                    "requestId": "test", "code": 200, "msg": "success",
+                    "payload": {
+                        "sku": request["payload"]["sku"],
+                        "device": request["payload"]["device"],
+                        "capabilities": [{
+                            "type": "devices.capabilities.on_off",
+                            "instance": "powerSwitch",
+                            "state": {"value": 1},
+                        }],
+                    },
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        (GoveeApiClient::new_for_test("test-key", url), asked)
+    }
+
+    /// The Platform API poll brings what only that API reports. The answers of
+    /// a device that the bridge asks every minute must not keep it away.
+    #[tokio::test]
+    async fn a_device_asked_every_minute_keeps_its_platform_api_poll() {
+        let id = "AA:BB:CC:DD:EE:FF:00:01";
+        for (sku, kind, expected) in [
+            ("H6602", "devices.types.light", 1),
+            ("H7145", "devices.types.humidifier", 1),
+            // Any other goes by its newest state, whatever that came from
+            ("H9999", "devices.types.light", 0),
+        ] {
+            let (client, asked) = state_server().await;
+            let state = Arc::new(State::new());
+            state.set_platform_client(client).await;
+            let long_ago = Utc::now() - *POLL_INTERVAL - chrono::Duration::minutes(1);
+            {
+                let mut device = state.device_mut(sku, id).await;
+                device.set_http_device_info(
+                    serde_json::from_value(json!({
+                        "sku": sku, "device": id, "deviceName": "test", "type": kind,
+                        "capabilities": [],
+                    }))
+                    .unwrap(),
+                );
+                device.set_http_device_state(
+                    serde_json::from_value(json!({"sku": sku, "device": id, "capabilities": []}))
+                        .unwrap(),
+                );
+                device.last_http_device_state_update = Some(long_ago);
+                device.last_polled = Some(long_ago);
+                // What the device itself has just answered
+                device.set_iot_device_status(DeviceStatus::default());
+            }
+
+            for _ in 0..2 {
+                let device = state.device_by_id(id).await.unwrap();
+                poll_single_device(&state, &device).await.unwrap();
+            }
+
+            // The second time its state is new, so once is enough
+            assert_eq!(asked.load(Ordering::SeqCst), expected, "{sku}");
+        }
     }
 }
