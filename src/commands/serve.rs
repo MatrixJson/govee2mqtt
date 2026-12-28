@@ -114,6 +114,12 @@ async fn poll_single_device(state: &StateHandle, device: &Device) -> anyhow::Res
         }
     }
 
+    if device.reports_scene_when_asked() {
+        if let Err(err) = state.poll_scene(device).await {
+            log::error!("while polling the scene of {device}: {err:#}");
+        }
+    }
+
     if device.is_ceiling_fan() {
         if let Err(err) = state.poll_ceiling_fan(device).await {
             log::error!("while polling the fan of {device}: {err:#}");

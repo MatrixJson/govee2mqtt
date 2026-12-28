@@ -468,6 +468,7 @@ pub struct Device {
     /// Whether an H7145's tank is empty, as its last status report said
     pub tank_water: Option<NotifyTankWater>,
     pub last_tank_water_poll: Option<DateTime<Utc>>,
+    pub last_scene_poll: Option<DateTime<Utc>>,
     /// When the kettle was last seen going from off its base to on it.
     /// Only known once that transition has been observed while running.
     pub kettle_placed_on_base: Option<DateTime<Utc>>,
@@ -671,6 +672,9 @@ const PT_REAL_STATUS_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds
 /// Govee's service does not carry an H7145's tank report, so the device itself
 /// is asked this often
 const TANK_WATER_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(60);
+/// A scene picked in the Govee app over Bluetooth is not announced, and the
+/// Platform API does not name it, so the light itself is asked this often
+const SCENE_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(60);
 /// How long a motion settings (`aa 47 01`) readback is trusted before a write
 /// from Home Assistant reads the frame again. A change made in the Govee app
 /// over Bluetooth never reaches the bridge, so this bounds how old a copy can
@@ -1516,6 +1520,24 @@ impl Device {
 
     pub fn set_last_tank_water_poll(&mut self) {
         self.last_tank_water_poll.replace(Utc::now());
+    }
+
+    /// Whether this light only says which scene it is playing when it is asked
+    /// for its status over AWS IoT. Seen on an H6602: its regular poll goes to
+    /// the Platform API, which leaves the scene out.
+    pub fn reports_scene_when_asked(&self) -> bool {
+        self.sku == "H6602"
+    }
+
+    pub fn scene_poll_due(&self) -> bool {
+        self.reports_scene_when_asked()
+            && self
+                .last_scene_poll
+                .is_none_or(|last| Utc::now() - last >= SCENE_POLL_INTERVAL)
+    }
+
+    pub fn set_last_scene_poll(&mut self) {
+        self.last_scene_poll.replace(Utc::now());
     }
 
     pub fn set_kettle_base_status(&mut self, status: NotifyKettleBaseStatus) {
@@ -3000,6 +3022,19 @@ mod test {
         device.hardware_settings.radar_config_read_at =
             Some(super::Utc::now() - chrono::Duration::seconds(70));
         assert!(device.radar_config_refresh_due());
+    }
+
+    #[test]
+    fn scene_poll_due_after_a_minute_and_only_for_an_h6602() {
+        let mut device = super::Device::new("H6602", "AA:BB:CC:DD:EE:FF:11:22");
+        assert!(device.scene_poll_due());
+        device.set_last_scene_poll();
+        assert!(!device.scene_poll_due());
+        device.last_scene_poll = Some(super::Utc::now() - chrono::Duration::seconds(70));
+        assert!(device.scene_poll_due());
+
+        let other = super::Device::new("H6046", "AA:BB:CC:DD:EE:FF:11:22");
+        assert!(!other.scene_poll_due());
     }
 
     fn power_state(value: u32) -> HttpDeviceState {

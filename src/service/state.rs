@@ -780,6 +780,34 @@ impl State {
             .context("iot.request_status_update(tank water)")
     }
 
+    /// Ask a light which scene it is playing. A scene picked in the Govee app
+    /// can reach the light over Bluetooth, which nothing announces, and the
+    /// Platform API does not report it. This is a read over the account's
+    /// connection, so it does not use up the Platform API's request limit.
+    pub async fn poll_scene(self: &Arc<Self>, device: &Device) -> anyhow::Result<()> {
+        if !device.scene_poll_due() {
+            return Ok(());
+        }
+        let Some((iot, entry)) = self.iot_device(device).await else {
+            return Ok(());
+        };
+        {
+            let mut drops = self.iot_drops();
+            let now = Instant::now();
+            if drops.is_suspended(&device.id, now) || drops.is_deferred(&device.id, now) {
+                return Ok(());
+            }
+            drops.asked(&device.id, now);
+        }
+        log::trace!("asking {device} for its scene over IoT");
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_last_scene_poll();
+        iot.request_status_update(entry)
+            .await
+            .context("iot.request_status_update(scene)")
+    }
+
     /// Ask a ceiling fan for the status report that says what its fan and
     /// lights are doing
     pub async fn poll_ceiling_fan(self: &Arc<Self>, device: &Device) -> anyhow::Result<()> {
