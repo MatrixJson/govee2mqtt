@@ -1,6 +1,6 @@
 name: "Govee to MQTT (Revived)"
 image: ghcr.io/fleshinachair/govee2mqtt-revived
-version: "2026.12.27.2028"
+version: "2026.12.28.1817"
 slug: govee2mqtt_revived
 description: Control Govee Devices
 url: https://github.com/fleshinachair/govee2mqtt-revived
