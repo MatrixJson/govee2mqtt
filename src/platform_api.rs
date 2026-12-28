@@ -2700,7 +2700,7 @@ pub(crate) mod test {
             .set_scene_by_name(&fixture.info, "Mine")
             .await
             .unwrap_err();
-        assert!(format!("{err:#}").contains("refresh failure"), "{err:#}");
+        assert!(format!("{err:#}").contains("list of DIY scenes"), "{err:#}");
 
         fixture.answer("scene-list", None).await;
         fixture.answer("scene-list-diy", Some(&["Mine"])).await;
