@@ -1165,6 +1165,21 @@ impl State {
         None
     }
 
+    /// Asks a lamp on the LAN whether it is on. `None` if it does not say.
+    pub async fn is_lan_lamp_on(self: &Arc<Self>, device: &Device) -> Option<bool> {
+        let lan_dev = device.lan_device.as_ref()?;
+        let client = self.get_lan_client().await?;
+        let status = client.query_status_respecting_breaker(lan_dev).await.ok()?;
+        let is_on = status.on;
+        self.device_mut(&lan_dev.sku, &lan_dev.device)
+            .await
+            .set_lan_device_status(status);
+        if let Err(err) = self.notify_of_state_change(&lan_dev.device).await {
+            log::warn!("Unable to report the status of {device}: {err:#}");
+        }
+        Some(is_on)
+    }
+
     /// Asks a lamp on the LAN that was switched another way what it shows now
     async fn read_back_power(self: &Arc<Self>, device: &Device, on: bool) {
         if let Some(lan_dev) = &device.lan_device {
@@ -4870,6 +4885,41 @@ mod tests {
             }
         });
         seen
+    }
+
+    #[tokio::test]
+    async fn a_lamp_switched_off_during_a_fade_stays_off() {
+        const FADE: &str = r#"{"state":"ON","brightness":10,"transition":3}"#;
+        async fn commands_of_a_fade(id: &str, is_woken: bool) -> Vec<String> {
+            let state: StateHandle = Arc::new(State::new());
+            let seen = lan_lamp(&state, "H6072", id, "", 0).await;
+            let device = state.device_by_id(id).await.unwrap();
+            let lamp = device.lan_device.as_ref().unwrap();
+            // As the Govee app does it, which the bridge is not told about
+            let switch_off = || LampCommand::Power(false).send_over_lan(lamp);
+            if !is_woken {
+                switch_off().await.unwrap();
+            }
+            from_home_assistant(&state, id, FADE).await;
+            if is_woken {
+                sleep(Duration::from_millis(1500)).await;
+                switch_off().await.unwrap();
+                sleep(Duration::from_millis(2500)).await;
+            } else {
+                sleep(Duration::from_secs(4)).await;
+            }
+            assert!(!state.is_lan_lamp_on(&device).await.unwrap());
+            let seen = seen.lock().unwrap();
+            seen.iter().map(|(command, _)| command.clone()).collect()
+        }
+        let (switched_off, never_on) = tokio::join!(
+            commands_of_a_fade("FA:DE:OF:FD:UR:IN:G0:01", true),
+            commands_of_a_fade("FA:DE:NE:VE:RO:NE:00:02", false),
+        );
+        assert_eq!(switched_off, ["brightness", "brightness", "turn"]);
+        // One that a brightness does not wake gets all of the steps
+        let brightness = ["brightness"; 4];
+        assert_eq!(never_on, [&["turn"][..], &brightness[..]].concat());
     }
 
     #[tokio::test]

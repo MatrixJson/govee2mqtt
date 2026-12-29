@@ -1385,7 +1385,8 @@ fn ramp_step_due(
 ///
 /// Runs in its own task and takes the device permit only for each step, so a
 /// long fade never delays other commands. Any later control request for the
-/// device ends it.
+/// device ends it, and so does switching the lamp off some other way: the next
+/// step would switch it on again.
 async fn ramp_brightness(
     state: StateHandle,
     device: ServiceDevice,
@@ -1402,6 +1403,13 @@ async fn ramp_brightness(
 
     let started = tokio::time::Instant::now();
     let mut last_sent = None;
+    // As read back after the command that started the fade. Not every lamp is
+    // woken by a brightness, and one that stays off gets the steps regardless.
+    let mut was_on = state
+        .device_by_id(&device.id)
+        .await
+        .and_then(|device| device.device_state())
+        .is_some_and(|shown| shown.on);
     for (step, value) in values {
         if interval > Duration::ZERO {
             tokio::time::sleep_until(ramp_step_due(started, interval, step, last_sent)).await;
@@ -1410,6 +1418,13 @@ async fn ramp_brightness(
         if state.control_generation(&device.id).await != generation {
             log::info!("Transition for {device} superseded by a newer command");
             return Ok(());
+        }
+        match state.is_lan_lamp_on(&device).await {
+            Some(false) if was_on => {
+                log::info!("{device} was switched off during its transition, which ends here");
+                return Ok(());
+            }
+            is_on => was_on |= is_on == Some(true),
         }
         let current = state.device_by_id(&device.id).await;
         last_sent = Some(tokio::time::Instant::now());
