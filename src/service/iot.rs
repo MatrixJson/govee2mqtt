@@ -4,6 +4,7 @@ use crate::ble::{
 };
 use crate::lan_api::{DeviceColor, DeviceStatus};
 use crate::platform_api::{from_json, DeviceType};
+use crate::service::command_check::Route;
 use crate::service::device::{BrightnessSource, Device, SOLID_COLOUR_MODE};
 use crate::service::lamp_command::LampCommand;
 use crate::service::segment_resend::MissedSegments;
@@ -857,6 +858,7 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
     device.note_account_report(packet.transaction.as_deref(), state_updated);
     device.check_commands(on, packet.state.brightness.map(|_| state.brightness));
     if state_updated {
+        device.note_power_report(state.on, Route::Iot);
         device.set_iot_device_status(state);
     } else if let Some(mode) = packet.state.mode {
         // Kept without a new time: the mode says nothing about the rest
@@ -1082,6 +1084,7 @@ fn refresh_transactions(value: &mut serde_json::Value) {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::service::command_check::Setting;
 
     /// Trimmed from a live H607C `cmd:"status"` push (2026-08-04 capture,
     /// proof/pr38-runtime-iot-trace.log): `mode` rides at the top level of
@@ -1134,6 +1137,39 @@ mod test {
         assert_eq!(packet.state.mode, Some(5));
         assert_eq!(packet.state.on_off, Some(0));
         assert_eq!(packet.state.brightness, Some(100));
+    }
+
+    /// fleshinachair/govee2mqtt-revived#88
+    #[test]
+    fn a_light_that_comes_on_by_itself_is_counted() {
+        let mut light = Device::new("H6062", "AA:BB:CC:DD:EE:FF:60:62");
+        let mut switched_on_after = |state: JsonValue| {
+            let packet: Packet = serde_json::from_value(json!({
+                "sku": "H6062",
+                "device": "AA:BB:CC:DD:EE:FF:60:62",
+                "cmd": "status",
+                "state": state,
+            }))
+            .unwrap();
+            merge_iot_packet(&mut light, "H6062", &packet);
+            light.outside_changes.counts().switched_on
+        };
+        let on = json!({"onOff": 1, "brightness": 75, "mode": 21});
+        assert_eq!(switched_on_after(on.clone()), 0, "nothing known before");
+        assert_eq!(switched_on_after(json!({"onOff": 0, "brightness": 75})), 0);
+        assert_eq!(switched_on_after(json!({"mode": 4})), 0);
+        assert_eq!(switched_on_after(on.clone()), 1);
+        assert_eq!(switched_on_after(on), 1, "it was on");
+
+        // One that the bridge has just sent something to
+        let mut light = Device::new("H6062", "AA:BB:CC:DD:EE:FF:60:63");
+        for state in [json!({"onOff": 0}), json!({"onOff": 1})] {
+            light.note_command(Route::Iot, Setting::Power(true));
+            let packet = json!({"sku": "H6062", "device": "x", "state": state});
+            let packet: Packet = serde_json::from_value(packet).unwrap();
+            merge_iot_packet(&mut light, "H6062", &packet);
+        }
+        assert_eq!(light.outside_changes.counts().switched_on, 0);
     }
 
     #[test]

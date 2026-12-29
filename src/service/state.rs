@@ -407,8 +407,22 @@ impl State {
         let permit = semaphore.acquire_owned().await?;
         if let Some(device) = self.devices_by_id.lock().await.get_mut(&device.id) {
             device.account_commands.superseded();
+            device.outside_changes.commanded(chrono::Utc::now());
+        }
+        // Which lights are in a group is not known
+        if device.is_group() {
+            self.note_command_to_any_device().await;
         }
         Ok(permit)
+    }
+
+    /// The bridge has sent something that may change any of the devices, such
+    /// as a Tap-to-Run shortcut
+    pub async fn note_command_to_any_device(&self) {
+        let now = chrono::Utc::now();
+        for device in self.devices_by_id.lock().await.values_mut() {
+            device.outside_changes.commanded(now);
+        }
     }
 
     /// Resolve a device based on its label.
@@ -4920,6 +4934,49 @@ mod tests {
         // One that a brightness does not wake gets all of the steps
         let brightness = ["brightness"; 4];
         assert_eq!(never_on, [&["turn"][..], &brightness[..]].concat());
+    }
+
+    /// Something else that switches a light is told from the bridge, a group
+    /// and a Tap-to-Run shortcut
+    #[tokio::test]
+    async fn a_light_that_something_else_switched_is_counted() {
+        async fn switched_off(id: &str, by_bridge: impl AsyncFnOnce(&StateHandle)) -> u32 {
+            let state: StateHandle = Arc::new(State::new());
+            lan_lamp(&state, "H6072", id, "", 0).await;
+            let device = state.device_by_id(id).await.unwrap();
+            assert_eq!(state.is_lan_lamp_on(&device).await, Some(true));
+            by_bridge(&state).await;
+            // As the Govee app, or a group or shortcut, does it
+            let lamp = device.lan_device.as_ref().unwrap();
+            LampCommand::Power(false).send_over_lan(lamp).await.unwrap();
+            assert_eq!(state.is_lan_lamp_on(&device).await, Some(false));
+            let device = state.device_by_id(id).await.unwrap();
+            device.outside_changes.counts().switched_off
+        }
+
+        assert_eq!(switched_off("OU:TS:ID:E0:00:01", async |_| ()).await, 1);
+        const ID: &str = "OU:TS:ID:E0:00:02";
+        let by_command = switched_off(ID, async |state| {
+            from_home_assistant(state, ID, r#"{"state":"OFF"}"#).await;
+        });
+        assert_eq!(by_command.await, 0);
+        let by_group = switched_off("OU:TS:ID:E0:00:03", async |state| {
+            drop(state.device_mut("SameModeGroup", "1234567").await);
+            drop(
+                state
+                    .resolve_device_for_control_without_poll("1234567")
+                    .await,
+            );
+        });
+        assert_eq!(by_group.await, 0);
+        let by_shortcut = switched_off("OU:TS:ID:E0:00:04", async |state| {
+            let item = serde_json::json!({"name": "Movie", "entries": [], "feasts": []});
+            let item = serde_json::from_value(item).unwrap();
+            crate::service::one_click::run_one_click(state, &item)
+                .await
+                .unwrap();
+        });
+        assert_eq!(by_shortcut.await, 0);
     }
 
     /// Watching a device must never switch or change it, whatever it shows:

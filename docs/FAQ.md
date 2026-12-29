@@ -310,6 +310,22 @@ do not know what the trigger was. If your lamps drop off a network that is
 blocked from the internet, try the same, and tell us whether it helps and which
 firmware you have. Other models may do the same.
 
+## A light turns on or off by itself. What did it?
+
+Look in the add-on's log at the time it happened:
+
+* `Command for <light>`: Home Assistant asked for it. Look for an automation, a
+  scene or an integration such as Adaptive Lighting.
+* `<light> was switched on, but not by this bridge`: something else did it, and the
+  bridge only heard about it. Think of the Govee app and its schedules, DreamView,
+  Alexa or Google, a remote, or the power coming back.
+
+The second line is there for lights only, and not when the change came within
+25 seconds of a command. **Report a problem** on the web page counts these as
+`not_by_this_bridge`.
+
+To be sure, stop the add-on for a while. If it still happens, it is not the bridge.
+
 ## Why are there so many updates?
 
 On purpose. This fork exists to get fixes to people quickly, so each fix is

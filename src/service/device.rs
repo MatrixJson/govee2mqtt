@@ -18,6 +18,7 @@ use crate::platform_api::{
 };
 use crate::service::account_commands::{AccountCommands, Remedy, API_KEY_FOR};
 use crate::service::command_check::{CommandChecks, Route, Setting};
+use crate::service::outside_changes::OutsideChanges;
 use crate::service::quirks::{
     known_segment_count, known_wide_segments_from, resolve_quirk, LocalSegmentProtocol, Quirk,
     ZoneLightSpec, BULB, DEFAULT_COLOR_TEMP_RANGE,
@@ -395,6 +396,8 @@ pub struct Device {
 
     /// Whether this light did what it was told
     pub command_checks: CommandChecks,
+    /// Whether something else than the bridge switched this light
+    pub outside_changes: OutsideChanges,
     /// The same for what is sent through the Govee account, and what is done
     /// about it
     pub account_commands: AccountCommands,
@@ -1797,11 +1800,30 @@ impl Device {
     /// light reports next. Groups report nothing, and the brightness of any
     /// other device is not always its own.
     pub fn note_command(&mut self, route: Route, setting: Setting) {
+        self.outside_changes.commanded(Utc::now());
         if self.device_type() == DeviceType::Light {
             self.command_checks.sent(route, setting, Instant::now());
         }
         if matches!(setting, Setting::Power(false) | Setting::Brightness(0)) {
             self.scene_started = None;
+        }
+    }
+
+    /// Says so in the log when something else than the bridge has switched the
+    /// light. Call this with what the light reports before that is stored.
+    pub(crate) fn note_power_report(&mut self, on: bool, route: Route) {
+        if self.device_type() != DeviceType::Light {
+            return;
+        }
+        let Some(before) = self.device_state().filter(|state| state.on_known) else {
+            return;
+        };
+        let before = (before.on, before.updated);
+        if self.outside_changes.reported(on, before, Utc::now()) {
+            log::info!(
+                "{self} was switched {}, but not by this bridge (reported over {route})",
+                if on { "on" } else { "off" }
+            );
         }
     }
 
@@ -1873,6 +1895,7 @@ impl Device {
     /// Update the LAN device status information with what the device reported
     pub fn set_lan_device_status(&mut self, status: LanDeviceStatus) -> bool {
         self.check_commands(Some(status.on), Some(status.brightness));
+        self.note_power_report(status.on, Route::Lan);
         self.store_lan_device_status(status)
     }
 
@@ -2045,6 +2068,11 @@ impl Device {
             self.reported_brightness_percent(value, BrightnessSource::Platform)
         });
         self.check_commands(on, percent);
+        // A light that reports by itself is not judged by this late answer
+        let reports_itself = self.lan_device_status.is_some() || self.iot_device_status.is_some();
+        if let Some(on) = on.filter(|_| !reports_itself && !says_offline(&state)) {
+            self.note_power_report(on, Route::Platform);
+        }
         for cap in &state.capabilities {
             if let Some(value) = cap.state.pointer("/value").and_then(|v| v.as_i64()) {
                 self.note_toggle_report(&cap.instance, value != 0);
@@ -3965,6 +3993,35 @@ mod test {
         assert!(light.device_state().unwrap().on);
         light.set_http_device_state(platform_reply(&[("online", false.into())]));
         assert!(!light.device_state().unwrap().on);
+    }
+
+    #[test]
+    fn a_late_platform_api_answer_is_not_a_change_by_something_else() {
+        let reply = |on: u8| platform_reply(&[("online", true.into()), ("powerSwitch", on.into())]);
+        let switched_off = |light: &Device| light.outside_changes.counts().switched_off;
+
+        let mut light = Device::new("H6000", "AA:BB:CC:DD:EE:FF:00:15");
+        light.set_http_device_state(reply(1));
+        light.set_http_device_state(platform_reply(&[
+            ("online", false.into()),
+            ("powerSwitch", 0.into()),
+        ]));
+        assert_eq!(switched_off(&light), 0, "it lost its connection");
+        light.set_http_device_state(reply(1));
+        light.set_http_device_state(reply(0));
+        assert_eq!(switched_off(&light), 1);
+
+        // One that reports by itself, over the LAN or the Govee account
+        let mut light = Device::new("H6000", "AA:BB:CC:DD:EE:FF:00:16");
+        light.set_iot_device_status(status_with_mode(None));
+        light.set_http_device_state(reply(0));
+        assert_eq!(switched_off(&light), 0);
+
+        // Only a light: others have buttons and timers of their own
+        let mut humidifier = Device::new("H7160", "AA:BB:CC:DD:EE:FF:00:17");
+        humidifier.set_http_device_state(reply(1));
+        humidifier.set_http_device_state(reply(0));
+        assert_eq!(switched_off(&humidifier), 0);
     }
 
     /// A light that is off, on which the bridge has just started a scene

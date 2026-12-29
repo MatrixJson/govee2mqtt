@@ -15,6 +15,7 @@ pub mod mqtt_connect;
 #[cfg(test)]
 pub mod mqtt_test_broker;
 pub mod one_click;
+pub mod outside_changes;
 pub mod platform_mqtt;
 pub mod poll_backoff;
 pub mod quirks;
