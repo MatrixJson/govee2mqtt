@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): ninety-second pre-release
+# Govee to MQTT (Revived): ninety-third pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -16,8 +16,9 @@ H6104, brightness reads back correctly, whether set from Home Assistant, the
 Govee app or Alexa; the H1250's main light and ring switch separately; segment
 colour and `set-pixels` work over the LAN on an H706C;
 **Unavailable When LAN Stops Answering** marked an H706B unavailable and
-brought it back; and a lamp added while the bridge was running gained its name
-and effects without a restart.
+brought it back; a lamp added while the bridge was running gained its name
+and effects without a restart; and an H6602 sync box shows the scene picked in the
+Govee app and the right brightness, and stays off once switched off.
 Take a Home Assistant backup first. Moving from wez's add-on: see
 [the migration steps](README.md#migrating-from-wezgovee2mqtt-zero-entity-loss).
 What to try, and how to report it: [TESTING.md](TESTING.md).
@@ -29,6 +30,15 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the ninety-second pre-release
+
+* **A scene started on a light that is off keeps its name.** Govee's API key service
+  can go on saying "off" for several seconds after the light has come on. The bridge
+  took that as the end of the scene, so Home Assistant showed no effect while it was
+  playing. Now such a late "off" no longer counts in the first 25 seconds, unless the
+  light has been switched off since. This affected lights that the bridge reads with
+  your API key. Found by brianegge on an H6602 (#85); not tried on a real light yet.
 
 ## New since the ninety-first pre-release
 

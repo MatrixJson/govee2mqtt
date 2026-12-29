@@ -37,7 +37,16 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: ninety-second pre-release
+## Status: ninety-third pre-release
+
+On 2026-12-29: a late "off" of the Platform API no longer ends a scene that the
+bridge has just started (`Device::keep_scene_through_late_off`), found by brianegge
+(fleshinachair/govee2mqtt-revived#85). They also confirmed the H6602's scene, power
+and brightness of the release before.
+
+---
+
+## Earlier status: ninety-second pre-release
 
 On 2026-12-28: the H6602's scene (fleshinachair/govee2mqtt-revived#85, by brianegge),
 and three fixes. `Device::regular_poll_updated` keeps the Platform API poll of a

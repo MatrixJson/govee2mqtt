@@ -1,5 +1,11 @@
 # Changelog
 
+## Ninety-third pre-release
+
+- A scene started from Home Assistant on a light that is off keeps its name. A late "off" from Govee's API key service no longer ends it
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Ninety-second pre-release
 
 - H6602 sync box: a scene picked in the Govee app shows up in Home Assistant within about a minute. Needs your Govee email and password
