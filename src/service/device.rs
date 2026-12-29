@@ -273,6 +273,13 @@ pub struct PendingPlatformControl {
 /// (wez/govee2mqtt#695).
 const PENDING_CONTROL_WINDOW_SECS: i64 = 25;
 
+/// Whether a Platform API state reply calls the device offline
+fn says_offline(state: &HttpDeviceState) -> bool {
+    state
+        .capability_by_instance("online")
+        .is_some_and(|cap| cap.state.pointer("/value") == Some(&false.into()))
+}
+
 /// Per-zone on/off state for 3-zone fixtures such as the H2800.
 ///
 /// Each zone is tracked independently as `Option<bool>` so an optimistic LAN
@@ -526,6 +533,11 @@ pub struct Device {
     reported_light_mode: Option<LightModeReport>,
     /// When the bridge last set or cleared the scene itself
     scene_commanded: Option<Instant>,
+    /// When the bridge started a scene, until the light is switched off. See
+    /// `keep_scene_through_late_off`.
+    scene_started: Option<Instant>,
+    /// Whether the last Platform API state contradicted that scene
+    awaits_scene_power: bool,
     /// A scene to start again, when that was decided, and the control
     /// generation of the command that decided it. See
     /// `State::restore_scene_after_zone_change`.
@@ -1788,6 +1800,9 @@ impl Device {
         if self.device_type() == DeviceType::Light {
             self.command_checks.sent(route, setting, Instant::now());
         }
+        if matches!(setting, Setting::Power(false) | Setting::Brightness(0)) {
+            self.scene_started = None;
+        }
     }
 
     /// Compares what the light itself just reported with the last commands
@@ -2063,6 +2078,7 @@ impl Device {
                 }
             }
         }
+        self.keep_scene_through_late_off(&mut state);
         if self.leaves_out_known_power(&state) {
             log::info!("The Platform API state for {self} leaves out whether it is on");
             self.merge_http_device_state(state);
@@ -2079,13 +2095,45 @@ impl Device {
     /// a lit light off in Home Assistant. A device that Govee calls offline
     /// goes on being shown as off.
     fn leaves_out_known_power(&self, state: &HttpDeviceState) -> bool {
-        let is_offline = state
-            .capability_by_instance("online")
-            .is_some_and(|cap| cap.state.pointer("/value") == Some(&false.into()));
         let was_known = self
             .get_state_capability_by_instance("powerSwitch")
             .is_some_and(|cap| cap.state.pointer("/value").is_some_and(|v| v.is_u64()));
-        was_known && !is_offline && state.capability_by_instance("powerSwitch").is_none()
+        was_known && !says_offline(state) && state.capability_by_instance("powerSwitch").is_none()
+    }
+
+    /// A scene switches the light on, which the Platform API can take several
+    /// seconds to report. Its "off" just after the bridge started one is taken
+    /// for such a late answer: it would end the scene, whose name no later
+    /// report brings back. Not once the light has been switched off since, by
+    /// the bridge or as far as the LAN or AWS IoT tell.
+    fn keep_scene_through_late_off(&mut self, state: &mut HttpDeviceState) {
+        let just_started = self.device_type() == DeviceType::Light
+            && self
+                .scene_started
+                .is_some_and(|at| at.elapsed().as_secs() < PENDING_CONTROL_WINDOW_SECS as u64);
+        let is_offline = says_offline(state);
+        let Some(power) = state
+            .capabilities
+            .iter_mut()
+            .find(|cap| cap.instance == "powerSwitch")
+        else {
+            return;
+        };
+        let is_off = power.state.pointer("/value").and_then(|v| v.as_u64()) == Some(0);
+        self.awaits_scene_power = just_started && is_off && !is_offline;
+        if self.awaits_scene_power {
+            log::info!(
+                "Platform API state for {self} says it is off, but a scene has just been \
+                 started; keeping it on until a later answer"
+            );
+            power.state = serde_json::json!({ "value": 1 });
+        }
+    }
+
+    /// Whether another Platform API state is needed to tell if the light is on
+    /// after a scene was started
+    pub fn awaits_scene_power(&self) -> bool {
+        self.awaits_scene_power
     }
 
     /// Takes over what an incomplete reply does mention. The rest keeps its
@@ -2450,7 +2498,9 @@ impl Device {
         self.effect_speed = None;
         self.scene_from_report = false;
         self.reported_light_mode = None;
-        self.scene_commanded = Some(Instant::now());
+        let now = Instant::now();
+        self.scene_commanded = Some(now);
+        self.scene_started = scene.is_some().then_some(now);
         self.pending_scene_restore = None;
     }
 
@@ -2675,6 +2725,7 @@ impl Device {
             self.effect_speed = None;
             self.pending_scene_restore = None;
             self.scene_from_report = false;
+            self.scene_started = None;
             // A light goes on reporting its last scene while it is off
             self.reported_light_mode.take();
         }
@@ -3914,6 +3965,81 @@ mod test {
         assert!(light.device_state().unwrap().on);
         light.set_http_device_state(platform_reply(&[("online", false.into())]));
         assert!(!light.device_state().unwrap().on);
+    }
+
+    /// A light that is off, on which the bridge has just started a scene
+    fn light_with_new_scene() -> Device {
+        let mut light = Device::new("H6000", "AA:BB:CC:DD:EE:FF:00:14");
+        light.set_http_device_state(platform_reply(&[("powerSwitch", 0.into())]));
+        light.set_active_scene(Some("Aurora"));
+        light
+    }
+
+    fn shown(light: &Device) -> (bool, Option<String>) {
+        let state = light.device_state().unwrap();
+        (state.on, state.scene)
+    }
+
+    /// fleshinachair/govee2mqtt-revived#85
+    #[test]
+    fn a_late_off_does_not_end_a_scene_that_has_just_been_started() {
+        let off = || platform_reply(&[("online", true.into()), ("powerSwitch", 0.into())]);
+        let playing = (true, Some("Aurora".to_string()));
+
+        let mut light = light_with_new_scene();
+        light.set_http_device_state(off());
+        assert_eq!(shown(&light), playing);
+        assert!(light.awaits_scene_power());
+        // A reply that leaves out the power settles nothing
+        light.set_http_device_state(platform_reply(&[("brightness", 40.into())]));
+        assert_eq!(shown(&light), playing);
+        assert!(light.awaits_scene_power());
+        light.set_http_device_state(platform_reply(&[("powerSwitch", 1.into())]));
+        assert_eq!(shown(&light), playing);
+        assert!(!light.awaits_scene_power());
+
+        // One that goes on being reported as off is off
+        light.set_http_device_state(off());
+        light.scene_started =
+            Instant::now().checked_sub(Duration::from_secs(PENDING_CONTROL_WINDOW_SECS as u64));
+        assert!(light.scene_started.is_some(), "the clock is too young");
+        light.set_http_device_state(off());
+        assert_eq!(shown(&light), (false, None));
+        assert!(!light.awaits_scene_power());
+    }
+
+    #[test]
+    fn a_scene_ends_when_the_light_is_switched_off_right_after_it() {
+        let off = || platform_reply(&[("powerSwitch", 0.into())]);
+
+        // By the bridge
+        for route in [Route::Lan, Route::Iot, Route::Platform] {
+            let mut light = light_with_new_scene();
+            light.note_command(route, Setting::Power(false));
+            light.set_http_device_state(off());
+            assert_eq!(shown(&light), (false, None), "{route:?}");
+            assert!(!light.awaits_scene_power());
+        }
+
+        // By someone else, as the light itself reports
+        let mut light = light_with_new_scene();
+        light.set_iot_device_status(LanDeviceStatus::default());
+        light.set_http_device_state(off());
+        assert_eq!(shown(&light), (false, None));
+
+        // A colour ends the scene, and an "off" after it is not held back
+        let mut light = light_with_new_scene();
+        light.set_active_scene(None);
+        light.set_http_device_state(off());
+        assert_eq!(shown(&light), (false, None));
+
+        // Nor is that of a light that lost its power
+        let mut light = light_with_new_scene();
+        light.set_http_device_state(platform_reply(&[
+            ("online", false.into()),
+            ("powerSwitch", 0.into()),
+        ]));
+        assert_eq!(shown(&light), (false, None));
     }
 
     #[test]

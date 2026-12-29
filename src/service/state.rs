@@ -2924,7 +2924,9 @@ impl State {
             }
             match self.device_by_id(&id).await {
                 Some(device)
-                    if device.has_pending_platform_control() || device.has_unsettled_toggle() =>
+                    if device.has_pending_platform_control()
+                        || device.has_unsettled_toggle()
+                        || device.awaits_scene_power() =>
                 {
                     continue
                 }
@@ -5016,6 +5018,87 @@ mod tests {
         // But it is counted
         let light = state.device_by_id(OTHER).await.unwrap();
         assert_eq!(light.account_commands.answers().silent, 1);
+    }
+
+    /// From Home Assistant's command to what is shown after a poll that still
+    /// has the old value. fleshinachair/govee2mqtt-revived#85
+    #[tokio::test]
+    async fn a_scene_started_on_a_dark_light_outlives_a_late_poll() {
+        use axum::{routing::post, Json, Router};
+        const ID: &str = "SC:EN:EL:AT:EP:OL:L0:01";
+
+        let app = Router::new()
+            .route(
+                "/router/api/v1/device/control",
+                post(|Json(body): Json<JsonValue>| async move {
+                    let mut capability = body["payload"]["capability"].clone();
+                    capability["state"] = serde_json::json!({"status": "success"});
+                    Json(serde_json::json!({
+                        "requestId": "test", "code": 200, "msg": "success",
+                        "capability": capability,
+                    }))
+                }),
+            )
+            .route(
+                "/router/api/v1/device/state",
+                post(|| async {
+                    Json(serde_json::json!({
+                        "requestId": "test", "code": 200, "msg": "success",
+                        "payload": {"sku": "H6602", "device": ID, "capabilities": [{
+                            "type": "devices.capabilities.on_off",
+                            "instance": "powerSwitch",
+                            "state": {"value": 0},
+                        }]},
+                    }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let state = Arc::new(State::new());
+        state
+            .set_platform_client(GoveeApiClient::new_for_test("test-key", url))
+            .await;
+        state.device_mut("H6602", ID).await.set_http_device_info(
+            serde_json::from_value(serde_json::json!({
+                "sku": "H6602",
+                "device": ID,
+                "deviceName": "Sync box",
+                "type": "devices.types.light",
+                "capabilities": [{
+                    "type": "devices.capabilities.on_off",
+                    "instance": "powerSwitch",
+                    "parameters": {"dataType": "ENUM", "options": [
+                        {"name": "on", "value": 1}, {"name": "off", "value": 0}
+                    ]}
+                }, {
+                    "type": "devices.capabilities.mode",
+                    "instance": "lightScene",
+                    "parameters": {"dataType": "ENUM", "options": [
+                        {"name": "Aurora", "value": 7}
+                    ]}
+                }],
+            }))
+            .unwrap(),
+        );
+        let shown_after_poll = || async {
+            let device = state.device_by_id(ID).await.unwrap();
+            state.poll_platform_api(&device).await.unwrap();
+            let device = state.device_by_id(ID).await.unwrap();
+            let shown = device.device_state().unwrap();
+            (shown.on, shown.scene, device.awaits_scene_power())
+        };
+        assert_eq!(shown_after_poll().await, (false, None, false));
+
+        from_home_assistant(&state, ID, r#"{"state":"ON","effect":"Aurora"}"#).await;
+        assert_eq!(
+            shown_after_poll().await,
+            (true, Some("Aurora".to_string()), true)
+        );
+
+        from_home_assistant(&state, ID, r#"{"state":"OFF"}"#).await;
+        assert_eq!(shown_after_poll().await, (false, None, false));
     }
 
     #[tokio::test]
