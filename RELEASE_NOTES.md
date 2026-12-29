@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): ninety-third pre-release
+# Govee to MQTT (Revived): ninety-fourth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -30,6 +30,22 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the ninety-third pre-release
+
+* **The log says when something else switched a light.** Two owners have lights that
+  come on, or stay on, by themselves (#87, #88), and Home Assistant does not show why.
+  Now you find a line such as `Wall glide was switched on, but not by this bridge`,
+  and **Report a problem** counts them. The
+  [FAQ](docs/FAQ.md#a-light-turns-on-or-off-by-itself-what-did-it) says where to look
+  next.
+* **A light switched off during a fade stays off.** If you switched a light off by hand
+  or in the Govee app while Home Assistant was fading it, the next step of the fade
+  could switch it on again. This was ours, since fades were added in November, and
+  only for lights with LAN control.
+* **Checked: the bridge does not switch lights on by itself.** A new test goes through
+  every Wi-Fi model in our table, and fails if the bridge sends one anything but a
+  question while nobody is using it.
 
 ## New since the ninety-second pre-release
 

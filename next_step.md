@@ -37,7 +37,19 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: ninety-third pre-release
+## Status: ninety-fourth pre-release
+
+On 2026-12-29, after two reports of lights that come on or stay on by themselves
+(fleshinachair/govee2mqtt-revived#87 and fleshinachair/govee2mqtt-revived#88): every
+path that sends something was compared with wez's version, and nothing was found that
+switches a light on unasked. A test now guards that for every model
+(`a_device_that_is_only_watched_gets_nothing_but_questions`). `outside_changes.rs`
+logs and counts lights that something else switched. A fade ends when the light is
+switched off some other way. The cause of both reports is still unknown.
+
+---
+
+## Earlier status: ninety-third pre-release
 
 On 2026-12-29: a late "off" of the Platform API no longer ends a scene that the
 bridge has just started (`Device::keep_scene_through_late_off`), found by brianegge

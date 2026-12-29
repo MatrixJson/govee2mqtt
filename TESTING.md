@@ -66,6 +66,14 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the ninety-fourth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A light that turns on or off by itself | Look in the log for `not by this bridge` at that time | The line, and what was going on: the TV, a schedule, the Govee app |
+| Any light | Switch it from Home Assistant, a group and a Tap-to-Run shortcut | Whether the log wrongly says that it was not this bridge |
+| A light with LAN control | Start a slow fade from Home Assistant, and switch the light off in the Govee app halfway | Whether it stays off |
+
 New in the ninety-third pre-release:
 
 | You have | Try | Tell us |

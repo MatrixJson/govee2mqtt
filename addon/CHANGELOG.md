@@ -1,5 +1,12 @@
 # Changelog
 
+## Ninety-fourth pre-release
+
+- The log says when a light was switched on or off by something other than this bridge, and Report a problem counts it
+- A light with LAN control that is switched off by hand or in the Govee app during a fade stays off
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Ninety-third pre-release
 
 - A scene started from Home Assistant on a light that is off keeps its name. A late "off" from Govee's API key service no longer ends it
