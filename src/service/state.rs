@@ -4922,6 +4922,137 @@ mod tests {
         assert_eq!(never_on, [&["turn"][..], &brightness[..]].concat());
     }
 
+    /// Watching a device must never switch or change it, whatever it shows:
+    /// only questions go out, over any route and for every model.
+    #[tokio::test]
+    async fn a_device_that_is_only_watched_gets_nothing_but_questions() {
+        use axum::{Json, Router};
+        type Asked = Arc<std::sync::Mutex<Vec<String>>>;
+
+        // Every path is answered, so that none goes unseen
+        let asked = Asked::default();
+        let paths = asked.clone();
+        let app = Router::new().fallback(move |uri: axum::http::Uri| async move {
+            paths.lock().unwrap().push(uri.path().to_string());
+            Json(serde_json::json!({
+                "requestId": "test", "code": 200, "msg": "success",
+                "payload": {"sku": "H0000", "device": "00:00", "capabilities": [{
+                    "type": "devices.capabilities.on_off",
+                    "instance": "powerSwitch",
+                    "state": {"value": 1},
+                }]},
+            }))
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let api = GoveeApiClient::new_for_test("test-key", url);
+
+        let client = mosquitto_rs::Client::with_id("g2m-only-watched", true).unwrap();
+        let (iot, published) = IotClient::recording_for_test(client);
+        // Never dropped: destroying a mosquitto client hangs on Windows GNU
+        // builds.
+        std::mem::forget(iot.clone());
+
+        // Two that are not in the table: fleshinachair/govee2mqtt-revived#87
+        // and the TV light of #88
+        let mut models: Vec<(String, DeviceType)> = ["H70A1", "H605B"]
+            .map(|sku| (sku.to_string(), DeviceType::Light))
+            .into();
+        models.extend(
+            crate::service::quirks::known_quirks()
+                .filter(|quirk| !quirk.ble_only)
+                .map(|quirk| (quirk.sku.to_string(), quirk.device_type.clone())),
+        );
+        assert!(models.iter().any(|(sku, _)| sku == "H6062"));
+
+        let long_ago = chrono::Utc::now() - chrono::Duration::hours(1);
+        for (number, (sku, device_type)) in models.iter().enumerate() {
+            for has_lan in [false, true] {
+                let id = format!("WA:TC:HE:D0:{}:{number:06}", u8::from(has_lan));
+                let state: StateHandle = Arc::new(State::new());
+                state.set_iot_client(iot.clone()).await;
+                state.set_platform_client(api.clone()).await;
+                let seen = if has_lan {
+                    Some(lan_lamp(&state, sku, &id, "", 0).await)
+                } else {
+                    None
+                };
+                {
+                    let mut device = state.device_mut(sku, &id).await;
+                    device.set_undoc_device_info(test_undoc_entry(sku, &id), None);
+                    device.set_http_device_info(HttpDeviceInfo {
+                        sku: sku.clone(),
+                        device: id.clone(),
+                        device_name: "Watched".to_string(),
+                        device_type: device_type.clone(),
+                        capabilities: vec![],
+                    });
+                }
+                // Nothing is known yet, then it is off, and then it is on
+                for on in [None, Some(false), Some(true)] {
+                    if let Some(on) = on {
+                        let mut device = state.device_mut(sku, &id).await;
+                        device.set_active_scene(Some("Aurora"));
+                        device.set_iot_device_status(LanDeviceStatus {
+                            on,
+                            brightness: 75,
+                            mode: Some(21),
+                            ..Default::default()
+                        });
+                        device.last_iot_device_status_update = Some(long_ago);
+                        device.last_http_device_state_update = None;
+                        device.last_lan_device_status_update = None;
+                        device.last_polled = Some(long_ago);
+                    }
+                    let device = state.device_by_id(&id).await.unwrap();
+                    crate::commands::serve::poll_single_device(&state, &device)
+                        .await
+                        .unwrap_or_else(|err| panic!("{sku}: {err:#}"));
+                }
+                if let Some(seen) = seen {
+                    assert_eq!(*seen.lock().unwrap(), [], "{sku}");
+                }
+            }
+        }
+
+        // A light that announces a change is asked what it shows, 3 s later
+        let state: StateHandle = Arc::new(State::new());
+        const ID: &str = "WA:TC:HE:D0:CH:AN:GE:01";
+        state.set_iot_client(iot.clone()).await;
+        let count = {
+            let mut device = state.device_mut("H6062", ID).await;
+            device.set_undoc_device_info(test_undoc_entry("H6062", ID), None);
+            device.note_mode_change()
+        };
+        let before = published.lock().unwrap().len();
+        state.request_status_after_mode_change(ID, count);
+        sleep(MODE_CHANGE_SETTLE + Duration::from_millis(500)).await;
+
+        let published = published.lock().unwrap();
+        assert_eq!(published.len(), before + 1);
+        assert!(before > models.len(), "only {before} questions");
+        for msg in published.iter() {
+            let is_question = msg["cmd"] == "status"
+                || msg["data"]["command"].as_array().is_some_and(|frames| {
+                    // Frames that read begin with aa, the others with 33 or 3a
+                    let reads = |frame: &JsonValue| {
+                        data_encoding::BASE64
+                            .decode(frame.as_str().unwrap().as_bytes())
+                            .unwrap()[0]
+                            == 0xaa
+                    };
+                    !frames.is_empty() && frames.iter().all(reads)
+                });
+            assert!(is_question, "{msg}");
+        }
+        let asked = asked.lock().unwrap();
+        assert!(!asked.is_empty());
+        for path in asked.iter() {
+            assert_eq!(path, "/router/api/v1/device/state");
+        }
+    }
+
     #[tokio::test]
     async fn what_a_lamp_missed_over_the_lan_is_sent_again() {
         const ID: &str = "H6:07:2M:IS:SE:D0:00:01";

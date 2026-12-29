@@ -52,7 +52,7 @@ pub struct ServeCommand {
     listen: ListenArgs,
 }
 
-async fn poll_single_device(state: &StateHandle, device: &Device) -> anyhow::Result<()> {
+pub(crate) async fn poll_single_device(state: &StateHandle, device: &Device) -> anyhow::Result<()> {
     let now = Utc::now();
 
     // Reading an ignored device would only use up Govee's request limit

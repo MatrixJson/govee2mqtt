@@ -821,6 +821,12 @@ fn quirk_table() -> Vec<Quirk> {
     ]
 }
 
+/// Every model in the table
+#[cfg(test)]
+pub(crate) fn known_quirks() -> impl Iterator<Item = &'static Quirk> {
+    QUIRKS.values()
+}
+
 pub fn resolve_quirk(sku: &str) -> Option<&'static Quirk> {
     QUIRKS.get(sku)
 }
