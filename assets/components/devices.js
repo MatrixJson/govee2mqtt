@@ -71,6 +71,8 @@ export class DeviceList extends LitElement {
   _effects = new Map();
   // Choices made here that the bridge does not report yet
   _held = new Map();
+  // The latest touch of a slider, see _touch_slider
+  _touch = undefined;
 
   constructor() {
     super();
@@ -211,12 +213,43 @@ export class DeviceList extends LitElement {
     this._send(device_id, 'power', `power/${on ? 'on' : 'off'}`);
   }
 
+  // A slider moves as soon as a finger lands on it, also when that finger is
+  // there to scroll the page. The browser tells the two apart a moment later,
+  // with a pointercancel once it scrolls. Then the old value comes back, and
+  // whatever the slider still says about that touch is not sent to the light.
+  _touch_slider(e) {
+    const { id, kind } = e.target.dataset;
+    this._touch = { held: this._held.get(`${id} ${kind}`), scrolled: false };
+  }
+
+  _scroll_past_slider(e) {
+    const { id, kind } = e.target.dataset;
+    const key = `${id} ${kind}`;
+    if (this._touch?.held) {
+      this._held.set(key, this._touch.held);
+    } else {
+      this._held.delete(key);
+    }
+    this._touch = { scrolled: true };
+    this.requestUpdate();
+  }
+
+  _use_keys_on_slider() {
+    this._touch = undefined;
+  }
+
   // While the slider is being moved, a refresh must leave it alone
   _drag_brightness(e) {
+    if (this._touch?.scrolled) {
+      return;
+    }
     this._hold(e.target.dataset.id, 'brightness', Number(e.target.value), 30);
   }
 
   _set_brightness(e) {
+    if (this._touch?.scrolled) {
+      return;
+    }
     const device_id = e.target.dataset.id;
     const level = Number(e.target.value);
     this._hold(device_id, 'brightness', level);
@@ -234,10 +267,16 @@ export class DeviceList extends LitElement {
 
   // White light at a colour temperature: warm on the left, cool on the right
   _drag_white(e) {
+    if (this._touch?.scrolled) {
+      return;
+    }
     this._hold(e.target.dataset.id, 'kelvin', Number(e.target.value), 30);
   }
 
   _set_white(e) {
+    if (this._touch?.scrolled) {
+      return;
+    }
     const device_id = e.target.dataset.id;
     const kelvin = Number(e.target.value);
     this._hold(device_id, 'kelvin', kelvin);
@@ -419,8 +458,12 @@ export class DeviceList extends LitElement {
         max=${max}
         step="100"
         data-id=${item.id}
+        data-kind="kelvin"
         aria-label="White temperature for ${item.name}"
         title=${kelvin ? `${kelvin} K` : 'White light, warm to cool'}
+        @pointerdown=${this._touch_slider}
+        @pointercancel=${this._scroll_past_slider}
+        @keydown=${this._use_keys_on_slider}
         @input=${this._drag_white}
         @change=${this._set_white}
         .value=${live(String(kelvin || Math.round((min + max) / 200) * 100))}>`;
@@ -464,9 +507,13 @@ export class DeviceList extends LitElement {
         min="1"
         max="100"
         data-id=${item.id}
+        data-kind="brightness"
         aria-label="Brightness for ${item.name}"
         title="${this._shown(item.id, 'brightness', item.state?.brightness ?? 0)}%"
         ?disabled=${!item.state || item.group}
+        @pointerdown=${this._touch_slider}
+        @pointercancel=${this._scroll_past_slider}
+        @keydown=${this._use_keys_on_slider}
         @input=${this._drag_brightness}
         @change=${this._set_brightness}
         .value=${live(String(this._shown(item.id, 'brightness', item.state?.brightness ?? 0)))}>`;
