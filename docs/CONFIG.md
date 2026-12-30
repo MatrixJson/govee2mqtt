@@ -244,7 +244,8 @@ in Home Assistant does not last.
 |`GOVEE_IGNORE_DEVICES=14092648,Old lamp`|`ignore_devices`|*(none)*|Device IDs, models or names, separated by commas, to leave out of Home Assistant|
 
 1. Add the device to the list. A model, such as `H6001`, ignores every device of
-   that model. IDs and names are shown on the bridge's web page and in its log.
+   that model. IDs and names are shown on the bridge's web page (tap an ID to see
+   all of it) and in its log.
 2. Restart the bridge.
 3. In Home Assistant, open **Settings → Devices & services → MQTT**, choose the
    device, and delete it. It stays deleted.
