@@ -108,6 +108,18 @@ For those who want the full picture:
   it. Govee's replies carry nothing that ties them to a request, so the bridge
   cannot tell such a late reply from a real change.
 
+### H6046 left and right bar
+
+With your Govee account signed in, the H6046 gets two switches, Left Bar and
+Right Bar. The commands go over the LAN; the account is needed because only the
+lamp's status report over AWS IoT says which bars are lit.
+
+- Colour, brightness and scenes belong to the lamp, so both bars share them. A bar
+  that is off stays off when they change.
+- Switching the light off and on again brings back both bars.
+- Switching one bar on while the light is off lights that bar alone. Switching off
+  the last lit bar switches the light off.
+
 ### H2800 zone lights
 
 The H2800 gets three lights in Home Assistant, Ambient, Wall and Desk, one for

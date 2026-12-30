@@ -15,6 +15,7 @@ mod hass_mqtt;
 mod lamp_painting;
 mod lamp_parts;
 mod lan_api;
+mod light_bars;
 mod music;
 #[macro_use]
 mod platform_api;

@@ -22,6 +22,7 @@ use crate::hass_mqtt::light::{colour_without_effect, NO_EFFECT};
 use crate::hass_mqtt::number::mqtt_number_command;
 use crate::hass_mqtt::select::{mqtt_set_hdmi_source, mqtt_set_mode_scene};
 use crate::lan_api::{DeviceColor, StatusTimeout};
+use crate::light_bars::LightBar;
 use crate::opt_env_var;
 use crate::platform_api::{from_json, DeviceType};
 use crate::service::coordinator::Coordinator;
@@ -1933,10 +1934,19 @@ async fn mqtt_switch_command(
     Params(IdAndInst { id, instance }): Params<IdAndInst>,
     State(state): State<StateHandle>,
 ) -> anyhow::Result<()> {
-    log::info!("{instance} for {id}: {command}");
-    let device = state.resolve_device_for_control(&id).await?;
+    apply_switch_command(&command, &id, &instance, &state).await
+}
 
-    let on = match command.as_str() {
+pub(crate) async fn apply_switch_command(
+    command: &str,
+    id: &str,
+    instance: &str,
+    state: &StateHandle,
+) -> anyhow::Result<()> {
+    log::info!("{instance} for {id}: {command}");
+    let device = state.resolve_device_for_control(id).await?;
+
+    let on = match command {
         "ON" | "on" => true,
         "OFF" | "off" => false,
         _ => anyhow::bail!("invalid {command} for {id}"),
@@ -1944,40 +1954,41 @@ async fn mqtt_switch_command(
 
     if instance == "powerSwitch" {
         state.device_power_on(&device, on).await?;
-    } else if matches!(
-        instance.as_str(),
-        "mainLightToggle" | "backgroundLightToggle"
-    ) || crate::ble::ZoneToggle::from_instance(&instance).is_some()
+    } else if matches!(instance, "mainLightToggle" | "backgroundLightToggle")
+        || crate::ble::ZoneToggle::from_instance(instance).is_some()
     {
         state
-            .device_set_element_toggle(&device, &instance, on)
+            .device_set_element_toggle(&device, instance, on)
             .await?;
-        publish_assumed_toggle_state(&state, &device, &instance, on).await?;
+        publish_assumed_toggle_state(state, &device, instance, on).await?;
     } else if instance == crate::ble::GRADIENT_TOGGLE_INSTANCE {
         state.device_set_gradient_toggle(&device, on).await?;
-        publish_assumed_toggle_state(&state, &device, &instance, on).await?;
-    } else if let Some(switch) = frame_switch(&device.sku, &instance) {
+        publish_assumed_toggle_state(state, &device, instance, on).await?;
+    } else if let Some(bar) = LightBar::of_switch(&device.sku, instance) {
+        state.device_set_light_bar(&device, bar, on).await?;
+        publish_assumed_toggle_state(state, &device, instance, on).await?;
+    } else if let Some(switch) = frame_switch(&device.sku, instance) {
         state.device_set_frame_switch(&device, switch, on).await?;
-        publish_assumed_toggle_state(&state, &device, &instance, on).await?;
+        publish_assumed_toggle_state(state, &device, instance, on).await?;
     } else if instance == "buttonIndicator" {
         state.device_set_button_indicator(&device, on).await?;
-        publish_assumed_toggle_state(&state, &device, &instance, on).await?;
+        publish_assumed_toggle_state(state, &device, instance, on).await?;
     } else if instance == "motionMode" {
         state.device_set_motion_mode(&device, on).await?;
-        publish_assumed_toggle_state(&state, &device, &instance, on).await?;
+        publish_assumed_toggle_state(state, &device, instance, on).await?;
     } else if instance == "videoMode" {
         // Synthetic toggle (see CapabilitySwitch::video_mode); not a real
         // Platform-API capability, so it must not fall through to set_toggle_state.
         state.device_set_video_mode(&device, on).await?;
-        publish_assumed_toggle_state(&state, &device, &instance, on).await?;
+        publish_assumed_toggle_state(state, &device, instance, on).await?;
     } else if let Some(client) = state.get_platform_client().await {
         if let Some(http_dev) = &device.http_device_info {
-            client.set_toggle_state(http_dev, &instance, on).await?;
+            client.set_toggle_state(http_dev, instance, on).await?;
             state
                 .device_mut(&device.sku, &device.id)
                 .await
-                .assume_ceiling_fan_toggle(&instance, on);
-            publish_assumed_toggle_state(&state, &device, &instance, on).await?;
+                .assume_ceiling_fan_toggle(instance, on);
+            publish_assumed_toggle_state(state, &device, instance, on).await?;
         } else {
             anyhow::bail!("No platform state available to set {id} {instance} to {on}");
         }

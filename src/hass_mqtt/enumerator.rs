@@ -28,6 +28,7 @@ use crate::hass_mqtt::switch::{AutoStopSwitch, CapabilitySwitch};
 use crate::hass_mqtt::vibrant::VibrantColorLight;
 use crate::hass_mqtt::work_mode::ParsedWorkMode;
 use crate::hass_mqtt::zone_light::ZoneLight;
+use crate::light_bars::{has_light_bars, LightBar};
 use crate::platform_api::{
     DeviceCapability, DeviceCapabilityKind, DeviceType, FAN_SPEED_INSTANCE, HDMI_SOURCE_INSTANCE,
 };
@@ -315,6 +316,14 @@ pub async fn enumerate_entities_for_device(
             {
                 entities.add(switch);
             }
+        }
+    }
+
+    // Only the status report that comes through the Govee account says which
+    // bars are lit
+    if has_light_bars(&d.sku) && iot_reachable && d.pt_real_writable() {
+        for bar in LightBar::ALL {
+            entities.add(CapabilitySwitch::light_bar(d, state, bar).await?);
         }
     }
 
@@ -667,6 +676,42 @@ mod test {
             "an air purifier must gain the fan entity and nothing else \
              (heater: {as_heater}, purifier: {as_purifier})"
         );
+    }
+
+    /// Without the account nothing says which bars are lit
+    #[tokio::test]
+    async fn an_h6046_gains_two_bar_switches_with_the_account() {
+        let mut lamp = ServiceDevice::new("H6046", DEVICE_ID);
+        let id = crate::service::hass::topic_safe_id(&lamp);
+        let switches = ["leftBar", "rightBar"].map(|bar| format!("gv2mqtt-{id}-{bar}"));
+        let without = enumerate_for_device(&lamp).await;
+
+        let entry: crate::undoc_api::DeviceEntry = crate::platform_api::from_json(
+            r#"{
+                "attributesId": 0,
+                "device": "AA:BB:CC:DD:EE:FF:11:22",
+                "deviceExt": {
+                    "deviceSettings": "{\"topic\":\"GA/test-h6046\"}",
+                    "extResources": "{}",
+                    "lastDeviceData": "{}"
+                },
+                "deviceName": "Bars",
+                "goodsType": 0,
+                "groupId": 0,
+                "sku": "H6046",
+                "spec": "",
+                "supportScene": 0,
+                "versionHard": "1.0",
+                "versionSoft": "1.0"
+            }"#,
+        )
+        .unwrap();
+        lamp.set_undoc_device_info(entry, None);
+        let with = enumerate_for_device(&lamp).await;
+        for switch in &switches {
+            assert!(!without.unique_ids().contains(&switch.as_str()));
+            assert!(with.unique_ids().contains(&switch.as_str()));
+        }
     }
 
     /// The lights of its panel are switched through the Govee account alone

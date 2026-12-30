@@ -230,6 +230,8 @@ Found out in other Govee integrations, and written anew here:
   firmware fault of the H60A6
 * [Kosztyk/govee_native](https://github.com/Kosztyk/govee_native): the display light
   of the H7124
+* [Galorhallen/govee-local-api](https://github.com/Galorhallen/govee-local-api/issues/456)
+  and AmbushReality19, who asked there: the left and right bar of the H6046
 * [homebridge-govee](https://github.com/bwp91/homebridge-govee/): H7105 oscillation,
   and how to tell that a light missed a command
 
