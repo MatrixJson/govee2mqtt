@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): ninety-fourth pre-release
+# Govee to MQTT (Revived): ninety-fifth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -17,8 +17,10 @@ Govee app or Alexa; the H1250's main light and ring switch separately; segment
 colour and `set-pixels` work over the LAN on an H706C;
 **Unavailable When LAN Stops Answering** marked an H706B unavailable and
 brought it back; a lamp added while the bridge was running gained its name
-and effects without a restart; and an H6602 sync box shows the scene picked in the
-Govee app and the right brightness, and stays off once switched off.
+and effects without a restart; an H6602 sync box shows the scene picked in the
+Govee app and the right brightness, and stays off once switched off; an H6076 whose
+power was cut went to Missing in Home Assistant after 15 minutes, and back to
+Available with the power; and the two bars of an H6046 switch one by one.
 Take a Home Assistant backup first. Moving from wez's add-on: see
 [the migration steps](README.md#migrating-from-wezgovee2mqtt-zero-entity-loss).
 What to try, and how to report it: [TESTING.md](TESTING.md).
@@ -30,6 +32,28 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the ninety-fourth pre-release
+
+* **The web page works on a phone.** On phones and tablets your devices are now a
+  list: the tile switches a light, and a tap on its name opens its brightness, white,
+  colour, effect and details. A computer keeps the table. Proposed by jknysz (#93).
+* **Scrolling past a slider no longer changes a light.** On a touchscreen, a swipe
+  that began on a slider scrolled the page and also sent the new value to the light.
+  Reported by jknysz (#92).
+* **The web page says `Missing` too.** A light without power went on showing a green
+  **Local network** there, while its Status sensor in Home Assistant read Missing.
+  Found by jknysz, who also cut the power to a real H6076 to check that sensor (#57).
+* **H6076: scenes go over the LAN first.** Through Govee's cloud the lamp accepted
+  them and did nothing. Needs LAN control; without it, nothing changes. `Music:`
+  effects still go through the cloud. Tried by jknysz on their lamp (#91).
+* **H6046: a switch for each bar**, Left Bar and Right Bar. Needs your Govee email and
+  password. Written by brianegge, who tried it on their own lamp (#90).
+* **H61A2: segments work over the LAN**, and without an API key. Written by brianegge,
+  who measured each segment on a 5 m rope (#89). The bridge itself has not been tried
+  with it yet.
+* Device IDs on the web page are shortened to their end. Click or tap one to see all
+  of it.
 
 ## New since the ninety-third pre-release
 

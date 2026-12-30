@@ -1,5 +1,17 @@
 # Changelog
 
+## Ninety-fifth pre-release
+
+- Web page: on phones and tablets your devices are a list that opens when tapped. Computers keep the table
+- Web page: scrolling past a slider with a finger no longer changes the light
+- Web page: a device that went silent shows as Missing, as its Status sensor does
+- Web page: device IDs are shortened. Click or tap one to see all of it
+- H6076: with LAN control, scenes go over the LAN first
+- H6046: a switch for each of the two bars. Needs your Govee email and password
+- H61A2: segments work over the LAN, and without an API key
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Ninety-fourth pre-release
 
 - The log says when a light was switched on or off by something other than this bridge, and Report a problem counts it

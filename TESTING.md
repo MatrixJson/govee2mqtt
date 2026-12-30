@@ -66,6 +66,16 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the ninety-fifth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A phone or tablet | Open the web page. Scroll with your finger on a slider, then open a light and move its sliders | Whether scrolling leaves the lights alone, whether the sliders still work, and which phone and browser |
+| An H6076 with LAN control | Pick a few scenes from Home Assistant, with `prefer_lan_scenes` off | Whether the lamp plays them |
+| An H61A2 with LAN control | Set the colour of single segments from Home Assistant | Whether the right part of the rope changes, how long your rope is, and whether you use an API key |
+| An H6046, with the account sign-in | Switch Left Bar and Right Bar on and off, from Home Assistant and in the Govee app | Whether the right bar follows, and whether the switches agree with the lamp |
+| Any device without power | Wait 16 minutes, then open the web page | Whether it says Missing |
+
 New in the ninety-fourth pre-release:
 
 | You have | Try | Tell us |

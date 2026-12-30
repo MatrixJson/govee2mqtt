@@ -37,7 +37,20 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: ninety-fourth pre-release
+## Status: ninety-fifth pre-release
+
+On 2026-12-30, from jknysz's reports (fleshinachair/govee2mqtt-revived#57, #91, #92
+and #93) and two pull requests by brianegge (#89, #90): a list instead of the table on
+phones and tablets, sliders that ignore a touch that turns into scrolling, Missing on
+the web page by the rule of the Status sensor, H6076 scenes over the LAN first, bar
+switches for the H6046 (`light_bars.rs`) and LAN segments for the H61A2. The page was
+tried in a headless Chrome with emulated touch, not on a phone. Open: the `Music:`
+effects of the H6076 over the LAN, for which its style numbers are needed
+(docs/MUSIC_MODE.md, "Mapping a new SKU").
+
+---
+
+## Earlier status: ninety-fourth pre-release
 
 On 2026-12-29, after two reports of lights that come on or stay on by themselves
 (fleshinachair/govee2mqtt-revived#87 and fleshinachair/govee2mqtt-revived#88): every

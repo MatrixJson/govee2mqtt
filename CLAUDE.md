@@ -233,6 +233,7 @@ once after 120 s when a sign-in failed right after a 2FA code was entered.
 | `src/ble.rs` | BLE-format packet codec (not a BLE transport) |
 | `src/rest_api.rs` | Client for the older REST API; nothing calls it |
 | `src/cache.rs` | SQLite-backed response cache, with an in-memory fallback for failed writes |
+| `src/light_bars.rs` | The left and right bar of an H6046, switched one by one |
 | `src/music.rs` | Per-SKU music palette profiles for LAN |
 | `src/sensitive.rs` | Redaction of secrets in logs and errors |
 | `src/hass_mqtt/command_routes.rs` | The single list of command topics and routes |
