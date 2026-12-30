@@ -298,7 +298,7 @@ export class DeviceList extends LitElement {
 
   _render_summary(devices) {
     const count = devices.length;
-    const local = devices.filter((item) => item.lan_active).length;
+    const local = devices.filter((item) => item.lan_active && !item.missing).length;
     const mqtt = devices.some((item) => item.mqtt_connected);
     // The cloud is only worth mentioning to people who gave us an API key
     const apiConfigured = devices.some((item) => item.api_configured);
@@ -394,24 +394,44 @@ export class DeviceList extends LitElement {
     return parts.join(' · ');
   }
 
-  // One line of words where there used to be a row of badges
-  _render_status(item) {
+  // How the bridge reaches a device, in a word or two, and whether that is
+  // good or bad where it is either
+  _status(item) {
     if (item.controllable === false) {
-      return html`<span class="device-state">Bluetooth only</span>`;
+      return { label: 'Bluetooth only' };
     }
     if (item.group) {
-      return html`<span class="device-state" title="Govee reports no status for groups, so this shows what was last asked of it">Group</span>`;
+      return {
+        label: 'Group',
+        title: 'Govee reports no status for groups, so this shows what was last asked of it',
+      };
     }
     if (!item.state) {
-      return html`<a class="device-state is-bad" href=${LAN_HELP_URL} target="_blank" rel="noopener">No status yet: help</a>`;
+      return { label: 'No status yet', level: 'is-bad' };
     }
     const source = `Latest status from: ${SOURCES[item.state.source] ?? item.state.source}`;
-    const offline = item.cloud_online === false;
-    const label = offline ? 'Offline in Govee cloud' : item.lan_active ? 'Local network' : 'Govee cloud';
+    if (item.missing) {
+      return {
+        label: 'Missing',
+        level: 'is-bad',
+        title: `Nothing heard from it for a while, so what is shown may be out of date. ${source}`,
+      };
+    }
+    if (item.cloud_online === false) {
+      return { label: 'Offline in Govee cloud', level: 'is-bad', title: source };
+    }
+    return { label: item.lan_active ? 'Local network' : 'Govee cloud', level: 'is-good', title: source };
+  }
 
+  // One line of words where there used to be a row of badges
+  _render_status(item) {
+    const { label, level = '', title } = this._status(item);
+    if (item.controllable !== false && !item.group && !item.state) {
+      return html`<a class="device-state ${level}" href=${LAN_HELP_URL} target="_blank" rel="noopener">${label}: help</a>`;
+    }
     return html`
-      <span class="device-state ${offline ? 'is-bad' : 'is-good'}" title=${source}>${label}</span>
-      ${item.api_configured && !item.api_available
+      <span class="device-state ${level}" title=${title ?? nothing}>${label}</span>
+      ${item.state && !item.group && item.api_configured && !item.api_available
         ? html`<div class="small text-body-secondary">Not listed by your API key</div>`
         : nothing}`;
   }

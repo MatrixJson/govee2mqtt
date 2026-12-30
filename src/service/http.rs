@@ -10,6 +10,7 @@
 #![allow(clippy::result_large_err)]
 
 use crate::hass_mqtt::light::{effect_list, with_no_effect};
+use crate::hass_mqtt::sensor::is_missing;
 use crate::platform_api::DeviceType;
 use crate::service::account_login::LoginRefusal;
 use crate::service::coordinator::Coordinator;
@@ -27,6 +28,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 use std::net::{IpAddr, SocketAddr};
@@ -90,6 +92,7 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
     devices.sort_by_key(|d| (d.room_name().map(|name| name.to_string()), d.name()));
     let mqtt_connected = state.get_hass_client().await.is_some();
     let api_configured = state.get_platform_client().await.is_some();
+    let now = Utc::now();
 
     #[derive(Serialize)]
     struct DeviceItem {
@@ -106,6 +109,9 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
         pub api_configured: bool,
         pub api_available: bool,
         pub lan_active: bool,
+        /// Nothing new has come from it for so long that its Status sensor
+        /// reads Missing
+        pub missing: bool,
         pub cloud_online: Option<bool>,
         /// The lowest and highest white colour temperature, in kelvin, where
         /// the light has one to set
@@ -123,6 +129,9 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
             let cloud_online = device_state.as_ref().and_then(|state| state.online);
             let api_available = d.http_device_info.is_some();
             let ip = d.ip_addr();
+            let missing = device_state
+                .as_ref()
+                .is_some_and(|state| is_missing(state.updated, now));
             DeviceItem {
                 name: d.name(),
                 device_type: d.device_type(),
@@ -134,6 +143,7 @@ async fn list_devices(State(state): State<StateHandle>) -> Result<Response, Resp
                 api_configured,
                 api_available,
                 lan_active: ip.is_some(),
+                missing,
                 cloud_online,
                 color_temp_range: d.get_color_temperature_range(),
                 controllable: d.is_controllable(),
@@ -536,6 +546,50 @@ pub async fn bind_http_server(addr: IpAddr, port: u16) -> anyhow::Result<TcpList
 pub async fn serve_http(state: StateHandle, listener: TcpListener) {
     if let Err(err) = axum::serve(listener, build_router(state)).await {
         log::error!("http server stopped: {err:#}");
+    }
+}
+
+#[cfg(test)]
+mod device_list_test {
+    use super::*;
+    use crate::commands::serve::POLL_INTERVAL;
+    use serde_json::{json, Value};
+
+    /// revived#57: the page went on showing a lamp without power as reachable
+    /// on the local network
+    #[tokio::test]
+    async fn a_device_that_went_silent_is_listed_as_missing() -> anyhow::Result<()> {
+        let state = std::sync::Arc::new(crate::service::state::State::new());
+        let now = Utc::now();
+        let silent_since = now - *POLL_INTERVAL - chrono::Duration::minutes(6);
+        for (id, updated) in [
+            ("AA:01", Some(now)),
+            ("AA:02", Some(silent_since)),
+            ("AA:03", None),
+        ] {
+            let mut device = state.device_mut("H6076", id).await;
+            if let Some(updated) = updated {
+                device.set_http_device_state(serde_json::from_value(
+                    json!({"sku": "H6076", "device": id, "capabilities": []}),
+                )?);
+                device.last_http_device_state_update = Some(updated);
+            }
+        }
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(serve_http(state, listener));
+        let devices: Vec<Value> = reqwest::get(format!("{base}/api/devices"))
+            .await?
+            .json()
+            .await?;
+
+        // One that has never been heard has no state to be missing from
+        for (id, missing) in [("AA:01", false), ("AA:02", true), ("AA:03", false)] {
+            let device = devices.iter().find(|device| device["id"] == id).unwrap();
+            assert_eq!(device["missing"], missing, "{id}");
+        }
+        Ok(())
     }
 }
 
