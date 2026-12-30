@@ -728,7 +728,11 @@ fn quirk_table() -> Vec<Quirk> {
         Quirk::lan_api_capable_light("H619E", STRIP),
         Quirk::lan_api_capable_light("H61A0", STRIP),
         Quirk::lan_api_capable_light("H61A1", STRIP),
-        Quirk::lan_api_capable_light("H61A2", STRIP),
+        // 15 segments on the 5 m rope. Colour and brightness checked on the lamp
+        // over the LAN (BLE 2.07.01, Wi-Fi 2.06.02): each segment changed its
+        // power draw, and bits 15 and 16 did nothing.
+        Quirk::lan_api_capable_light("H61A2", STRIP)
+            .with_local_segments(LocalSegmentProtocol::RgbicPtReal, 15),
         Quirk::lan_api_capable_light("H61A3", STRIP),
         Quirk::lan_api_capable_light("H61A5", STRIP),
         Quirk::lan_api_capable_light("H61A8", STRIP),
@@ -1189,6 +1193,17 @@ mod test {
             quirk.show_as_preset_buttons,
             fallback.show_as_preset_buttons
         );
+    }
+
+    #[test]
+    fn h61a2_segments_go_over_the_lan() {
+        let quirk = resolve_quirk("H61A2").expect("H61A2 quirk must be registered");
+        assert!(quirk.lan_api_capable);
+        assert_eq!(
+            quirk.local_segment_protocol,
+            Some(LocalSegmentProtocol::RgbicPtReal)
+        );
+        assert_eq!(quirk.default_segment_count, Some(15));
     }
 
     #[test]

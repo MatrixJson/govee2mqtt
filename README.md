@@ -146,7 +146,7 @@ To go back, stop this add-on and start the old one.
 |Light Transitions|LAN|Set `transition` (seconds) on `light.turn_on` together with a brightness. Fades of 2 seconds or more are made of stepped brightness commands; shorter ones apply at once. Any newer command ends a fade|
 |Energy Monitoring|IoT|Power, energy, voltage, current and power factor sensors for the H5086 smart plug|
 |Segment Color|API Key|Find the `Segment 00X` light entities associated with your main light device in Home Assistant (on an H2800 reached over LAN they start disabled on new installations, in favour of its zone lights)|
-|Local Segment Color|LAN|H6061, H6066 and H2800 segments work without an API key|
+|Local Segment Color|LAN|H6061, H6066, H2800 and H61A2 segments work without an API key|
 |Device Events|API Key|Ice maker full, water empty, presence and similar, as event entities|
 |HDMI Input|API Key|A sync box that lists its HDMI inputs (the H6604) gets an `HDMI Input` select that chooses and shows the input. Not yet tried on a real box|
 
