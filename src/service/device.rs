@@ -4870,6 +4870,13 @@ mod test {
         assert!(h2800.scene_goes_over_lan_first("Neon City"));
         assert!(!h2800.scene_goes_over_lan_first("Music: Energic"));
 
+        // revived#91: its scenes did nothing through the cloud
+        let mut h6076 = Device::new("H6076", "AA:BB:CC:DD:EE:FF:52:1D");
+        assert!(!h6076.scene_goes_over_lan_first("Fire"));
+        h6076.set_lan_device(lan_device("H6076"));
+        assert!(h6076.scene_goes_over_lan_first("Fire"));
+        assert!(!h6076.scene_goes_over_lan_first("Music: Bounce"));
+
         let mut other = Device::new("H6061", "AA:BB:CC:DD:EE:FF:42:2A");
         other.set_lan_device(lan_device("H6061"));
         assert!(!other.scene_goes_over_lan_first("Neon City"));

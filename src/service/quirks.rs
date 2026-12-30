@@ -688,7 +688,10 @@ fn quirk_table() -> Vec<Quirk> {
             .with_local_segments(LocalSegmentProtocol::HexaPtReal, 10),
         Quirk::lan_api_capable_light("H6067", TRIANGLE),
         Quirk::lan_api_capable_light("H6073", FLOOR_LAMP),
-        Quirk::lan_api_capable_light("H6076", FLOOR_LAMP),
+        // Over the Platform API this lamp took scenes without playing them, and
+        // over the LAN it played them at once (Wi-Fi 1.00.34, BLE 1.04.11;
+        // fleshinachair/govee2mqtt-revived#91)
+        Quirk::lan_api_capable_light("H6076", FLOOR_LAMP).with_scenes_over_lan_first(),
         Quirk::lan_api_capable_light("H6078", FLOOR_LAMP),
         Quirk::lan_api_capable_light("H6087", WALL_SCONCE),
         // Woken over the LAN with a colour in the same burst, these resume

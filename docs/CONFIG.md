@@ -383,8 +383,8 @@ down. Scenes that have no LAN form, such as DIY scenes, snapshots and the
 `Music:` effects, still go through the cloud, and so does any scene that the
 LAN cannot send. Off by default, as a few scenes do not play right over the LAN
 on every model; if one does not, switch this off. It also sends the built-in
-effects whose scene code is 0 over the LAN, such as Sunrise on an H6871. The H2800 always sends its
-scenes this way. From smint86's work on
+effects whose scene code is 0 over the LAN, such as Sunrise on an H6871. The
+H2800 and the H6076 always send their scenes this way. From smint86's work on
 [wez/govee2mqtt#754](https://github.com/wez/govee2mqtt/pull/754).
 
 ### Scenes over the LAN only
