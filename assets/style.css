@@ -46,7 +46,7 @@ body {
 }
 
 .device-room-section table {
-  min-width: 1150px;
+  min-width: 1050px;
 }
 
 .device-brightness {
@@ -118,6 +118,104 @@ button.device-icon:hover {
 button.device-icon:focus-visible {
   outline: 2px solid var(--bs-primary);
   outline-offset: 2px;
+}
+
+.device-id {
+  padding: 0;
+  white-space: nowrap;
+  font-family: var(--bs-font-monospace);
+}
+
+/* On a phone or tablet the devices are a list, and each one opens */
+.device-entries {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--bs-border-color);
+}
+
+.device-entry {
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--bs-border-color);
+}
+
+.device-entry .device-icon {
+  width: 2.75rem;
+  height: 2.75rem;
+}
+
+/* Everything beside the tile, with an arrow at its end */
+.device-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.device-open::after {
+  content: "";
+  flex: none;
+  width: 0.55rem;
+  height: 0.55rem;
+  margin: 0 0.4rem 0.25rem 0;
+  border: solid var(--bs-secondary-color);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.device-open[aria-expanded="true"]::after {
+  margin-bottom: -0.25rem;
+  transform: rotate(225deg);
+}
+
+.device-open:focus-visible {
+  outline: 2px solid var(--bs-primary);
+  outline-offset: 2px;
+}
+
+.device-details {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 32rem;
+  padding: 0.75rem 0 0.5rem;
+}
+
+.device-details .device-effect,
+.device-details .device-brightness,
+.device-details .device-white {
+  display: block;
+  width: 100%;
+}
+
+/* The dot only takes up room in the table, where it lines up the words */
+.device-details .device-state:not(.is-good, .is-bad)::before {
+  display: none;
+}
+
+.device-details dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.35rem 1.25rem;
+  margin: 0;
+}
+
+.device-details dt {
+  font-weight: normal;
+  color: var(--bs-secondary-color);
+}
+
+.device-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 /* The form for Govee's emailed verification code */

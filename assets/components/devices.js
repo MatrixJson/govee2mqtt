@@ -57,6 +57,12 @@ const SOURCES = {
   'PLATFORM API': 'Govee cloud (API key)',
 };
 
+// The table needs a wide window. On a phone or a tablet it would have to be
+// scrolled sideways, past sliders that move when touched, so there the devices
+// are a list instead, and each one opens to show its controls.
+const LIST_LAYOUT = window.matchMedia(
+  '(max-width: 767.98px), (pointer: coarse) and (max-width: 1199.98px)');
+
 export class DeviceList extends LitElement {
   timer;
   deviceList;
@@ -71,6 +77,10 @@ export class DeviceList extends LitElement {
   _effects = new Map();
   // Choices made here that the bridge does not report yet
   _held = new Map();
+  // Devices that are open in the list
+  _open = new Set();
+  // Devices whose whole ID was asked for
+  _whole_ids = new Set();
   // The latest touch of a slider, see _touch_slider
   _touch = undefined;
 
@@ -132,12 +142,16 @@ export class DeviceList extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     this.ensureTimerStopped();
+    LIST_LAYOUT.removeEventListener('change', this._layout_changed);
   }
 
   connectedCallback() {
     super.connectedCallback();
     this.ensureTimerStarted();
+    LIST_LAYOUT.addEventListener('change', this._layout_changed);
   }
+
+  _layout_changed = () => this.requestUpdate();
 
   async _load_effects(item) {
     if (NO_COLOR.has(item.device_type)) {
@@ -436,6 +450,27 @@ export class DeviceList extends LitElement {
         : nothing}`;
   }
 
+  // The end of an ID is enough to tell devices apart
+  _render_id(item) {
+    const parts = item.id.split(':');
+    if (parts.length <= 2 || this._whole_ids.has(item.id)) {
+      return html`<tt>${item.id}</tt>`;
+    }
+    return html`
+      <button
+        type="button"
+        class="btn btn-link btn-sm device-id"
+        title="Show the whole ID"
+        aria-label="Show the whole ID of ${item.name}"
+        data-id=${item.id}
+        @click=${this._show_whole_id}>…${parts.slice(-2).join(':')}</button>`;
+  }
+
+  _show_whole_id(e) {
+    this._whole_ids.add(e.currentTarget.dataset.id);
+    this.requestUpdate();
+  }
+
   _render_effects(item) {
     const names = this._effects.get(item.id)?.names ?? [];
     if (names.length === 0) {
@@ -489,12 +524,10 @@ export class DeviceList extends LitElement {
         .value=${live(String(kelvin || Math.round((min + max) / 200) * 100))}>`;
   }
 
-  _render_item = (item) => {
+  // The controls of a device, or nothing in place of one that it has no use for
+  _controls(item) {
     const color_value = (item.state?.color.r << 16) | (item.state?.color.g << 8) | (item.state?.color.b);
     const rgb_hex = `#${color_value.toString(16).padStart(6, '0')}`;
-
-    const updated = item.state ?
-      html`${timeAgo(new Date(item.state.updated))}` : html``;
 
     // Nothing here can reach a Bluetooth-only device
     const unreachable = item.controllable === false;
@@ -538,8 +571,20 @@ export class DeviceList extends LitElement {
         @change=${this._set_brightness}
         .value=${live(String(this._shown(item.id, 'brightness', item.state?.brightness ?? 0)))}>`;
 
+    const effects = unreachable ? nothing : this._render_effects(item);
+    return { power_switch, color_picker, brightness, white: this._render_white(item), effects };
+  }
+
+  _render_updated(item) {
+    return item.state ? html`${timeAgo(new Date(item.state.updated))}` : nothing;
+  }
+
+  _render_row = (item) => {
+    const { power_switch, color_picker, brightness, white, effects } = this._controls(item);
+    const waiting = !item.state && !item.group && item.controllable !== false;
+
     return html`
-      <tr class="device-row ${item.state || item.group || unreachable ? '' : 'table-warning'}">
+      <tr class="device-row ${waiting ? 'table-warning' : ''}">
         <td>
           <div class="device-name">
             ${this._render_icon(item)}
@@ -553,13 +598,102 @@ export class DeviceList extends LitElement {
         <td>${item.sku}</td>
         <td>${power_switch}</td>
         <td>${color_picker}</td>
-        <td>${this._render_white(item)}</td>
+        <td>${white}</td>
         <td>${brightness}</td>
-        <td>${unreachable ? nothing : this._render_effects(item)}</td>
-        <td><tt>${item.id}</tt></td>
-        <td style="width: 10em">${updated}</td>
+        <td>${effects}</td>
+        <td>${this._render_id(item)}</td>
+        <td style="width: 10em">${this._render_updated(item)}</td>
         <td>${this._render_status(item)}</td>
       </tr>`;
+  }
+
+  _toggle_open(e) {
+    const { id } = e.currentTarget.dataset;
+    if (!this._open.delete(id)) {
+      this._open.add(id);
+    }
+    this.requestUpdate();
+  }
+
+  // One device in the list: the tile switches it, the rest opens it
+  _render_entry = (item) => {
+    const open = this._open.has(item.id);
+    const { label, level } = this._status(item);
+
+    return html`
+      <li class="device-entry">
+        <div class="device-name">
+          ${this._render_icon(item)}
+          <button
+            type="button"
+            class="device-open"
+            aria-expanded=${open}
+            data-id=${item.id}
+            @click=${this._toggle_open}>
+            <span>
+              <span class="d-block">${item.name}</span>
+              <span class="d-block small text-body-secondary">${this._summarize_state(item)}</span>
+              ${item.state && level === 'is-bad'
+                ? html`<span class="d-block small device-state is-bad">${label}</span>`
+                : nothing}
+            </span>
+          </button>
+        </div>
+        ${open ? this._render_details(item) : nothing}
+      </li>`;
+  }
+
+  _render_details(item) {
+    const { color_picker, brightness, white, effects } = this._controls(item);
+    const level = this._shown(item.id, 'brightness', item.state?.brightness);
+    const kelvin = this._shown(item.id, 'kelvin', item.state?.kelvin);
+    const control = (name, input) => input === nothing
+      ? nothing
+      : html`<div><span class="small text-body-secondary">${name}</span>${input}</div>`;
+    const fact = (name, value) => value === nothing || value === null
+      ? nothing
+      : html`<dt>${name}</dt><dd>${value}</dd>`;
+
+    return html`
+      <div class="device-details">
+        ${control('Effect', effects)}
+        ${control(level === undefined ? 'Brightness' : `Brightness (${level}%)`, brightness)}
+        ${control(kelvin ? `White (${kelvin} K)` : 'White', white)}
+        ${control('Color', color_picker)}
+        <dl>
+          ${fact('Status', this._render_status(item))}
+          ${fact('Last updated', this._render_updated(item))}
+          ${fact('Model', item.sku)}
+          ${fact('IP', item.ip)}
+          ${fact('ID', this._render_id(item))}
+        </dl>
+      </div>`;
+  }
+
+  _render_table(items) {
+    return html`
+      <div class="table-responsive">
+        <table class="table table-sm align-middle">
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col">IP</th>
+              <th scope="col">SKU</th>
+              <th scope="col">Power</th>
+              <th scope="col">Color</th>
+              <th scope="col">White</th>
+              <th scope="col">Brightness</th>
+              <th scope="col">Effect</th>
+              <th scope="col">ID</th>
+              <th scope="col">Last Updated</th>
+              <th scope="col">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${repeat(items, (item) => item.id, this._render_row)}
+          </tbody>
+        </table>
+      </div>`;
   }
 
   _render_device_list = (devices) => {
@@ -572,28 +706,9 @@ export class DeviceList extends LitElement {
       ${repeat(groups, ([room]) => room, ([room, items]) => html`
         <section class="device-room-section mb-4">
           ${headings ? html`<h2>${room}</h2>` : nothing}
-          <div class="table-responsive">
-            <table class="table table-sm align-middle">
-              <thead>
-                <tr>
-                  <th scope="col">Name</th>
-                  <th scope="col">IP</th>
-                  <th scope="col">SKU</th>
-                  <th scope="col">Power</th>
-                  <th scope="col">Color</th>
-                  <th scope="col">White</th>
-                  <th scope="col">Brightness</th>
-                  <th scope="col">Effect</th>
-                  <th scope="col">ID</th>
-                  <th scope="col">Last Updated</th>
-                  <th scope="col">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${repeat(items, (item) => item.id, this._render_item)}
-              </tbody>
-            </table>
-          </div>
+          ${LIST_LAYOUT.matches
+            ? html`<ul class="device-entries">${repeat(items, (item) => item.id, this._render_entry)}</ul>`
+            : this._render_table(items)}
         </section>
       `)}`;
   }
