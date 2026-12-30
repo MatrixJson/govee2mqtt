@@ -11,6 +11,7 @@ use crate::frame_switches::OSCILLATION_INSTANCE;
 use crate::lamp_painting::{VibrantSlot, DEFAULT_SLOTS, VIBRANT_SLOTS};
 use crate::lamp_parts::PartState;
 use crate::lan_api::{DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice};
+use crate::light_bars::{LightBar, LitBars};
 use crate::music::{DirectStyle, StyleRoute};
 use crate::platform_api::{
     DeviceCapability, DeviceCapabilityState, DeviceParameters, DeviceType, HttpDeviceInfo,
@@ -432,6 +433,8 @@ pub struct Device {
     pub element_state: Option<NotifyElementState>,
     /// Last reported base and pillar lights of an H6079
     pub floor_lamp_lights: Option<NotifyFloorLampLights>,
+    /// Which bars a pair of light bars last reported as lit
+    pub lit_bars: Option<LitBars>,
     /// Last reported or optimistically toggled 3-zone states (`aa 36`)
     pub zone_state: ZoneState,
     /// True once `zone_state` has been confirmed by an IoT `aa 36` report
@@ -1157,6 +1160,33 @@ impl Device {
         }
     }
 
+    pub fn set_lit_bars(&mut self, bars: LitBars) {
+        for bar in LightBar::ALL {
+            self.note_toggle_report(bar.instance(), bars.get(bar));
+        }
+        self.lit_bars = Some(bars);
+    }
+
+    /// Which bars to light so that `bar` goes on or off and the other one stays
+    /// as it is
+    pub fn lit_bars_after(&self, bar: LightBar, on: bool) -> LitBars {
+        if self.device_state().is_some_and(|state| !state.on) {
+            return LitBars::default().with(bar, on);
+        }
+        let mut now = self.lit_bars.unwrap_or(LitBars::BOTH);
+        for bar in LightBar::ALL {
+            if let Some(on) = self.requested_toggle(bar.instance()) {
+                now = now.with(bar, on);
+            }
+        }
+        // A lamp that is on has something lit: this is from before it was
+        // switched on, which lights both
+        if now.is_dark() {
+            now = LitBars::BOTH;
+        }
+        now.with(bar, on)
+    }
+
     pub fn set_zone_state(&mut self, zones: NotifyZoneState) {
         for (zone, on) in [
             (ZoneToggle::Ambient, zones.ambient),
@@ -1806,6 +1836,12 @@ impl Device {
         }
         if matches!(setting, Setting::Power(false) | Setting::Brightness(0)) {
             self.scene_started = None;
+        }
+        // Switching the lamp changes both of its bars, whatever they were told
+        if matches!(setting, Setting::Power(_)) {
+            for bar in LightBar::ALL {
+                self.toggle_requests.forget(bar.instance());
+            }
         }
     }
 

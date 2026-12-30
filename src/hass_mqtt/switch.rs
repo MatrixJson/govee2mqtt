@@ -5,6 +5,7 @@ use crate::hass_mqtt::command_routes::{instantiate_route, AUTO_STOP_ROUTE, SWITC
 use crate::hass_mqtt::instance::{
     power_payload, publish_entity_config, show_unknown_enabled, EntityInstance,
 };
+use crate::light_bars::LightBar;
 use crate::platform_api::{DeviceCapability, DeviceCapabilityKind};
 use crate::service::device::Device as ServiceDevice;
 use crate::service::hass::{
@@ -157,6 +158,16 @@ impl CapabilitySwitch {
         Ok(Some(switch))
     }
 
+    /// The switch of one bar of a pair, which Govee does not list
+    pub async fn light_bar(
+        device: &ServiceDevice,
+        state: &StateHandle,
+        bar: LightBar,
+    ) -> anyhow::Result<Self> {
+        let toggle = DeviceCapability::synthetic_toggle(bar.instance());
+        Self::new(device, state, &toggle).await
+    }
+
     pub async fn button_indicator(
         device: &ServiceDevice,
         state: &StateHandle,
@@ -279,6 +290,9 @@ fn advertises_toggle(device: &ServiceDevice, instance: &str) -> bool {
 fn cached_toggle_state(device: &ServiceDevice, instance: &str) -> Option<bool> {
     if let Some(zone) = ZoneToggle::from_instance(instance) {
         return device.zone_state.get(zone);
+    }
+    if let Some(bar) = LightBar::of_switch(&device.sku, instance) {
+        return device.lit_bars.map(|bars| bars.get(bar));
     }
     match instance {
         "mainLightToggle" => device.element_state.map(|e| e.main),

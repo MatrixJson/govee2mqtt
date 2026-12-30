@@ -596,6 +596,15 @@ impl Packet {
                 .as_ref()
                 .is_some_and(|op| op.command.iter().any(Base64HexBytes::is_mode_command))
     }
+
+    /// Whether other bars of the lamp were lit, which it does not name either
+    fn announces_bar_change(&self, sku: &str) -> bool {
+        crate::light_bars::has_light_bars(sku)
+            && self
+                .op
+                .as_ref()
+                .is_some_and(|op| op.command.iter().any(Base64HexBytes::is_light_bar_command))
+    }
 }
 
 /// The segment commands that a status report, once merged, shows the lamp
@@ -777,6 +786,9 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
                 }
                 GoveeBlePacket::NotifySegmentColors(report) => {
                     device.set_segment_colors(&report);
+                }
+                GoveeBlePacket::NotifyLitBars(bars) => {
+                    device.set_lit_bars(bars);
                 }
                 GoveeBlePacket::NotifyOscillation(report) => {
                     device.set_oscillation(report);
@@ -960,7 +972,8 @@ async fn run_iot_subscriber(
                                 merge_iot_packet(&mut device, sku, &packet);
                                 let missed =
                                     missed_segments(&mut device, sku, &packet, Instant::now());
-                                let mode_change = (packet.announces_mode_change()
+                                let mode_change = ((packet.announces_mode_change()
+                                    || packet.announces_bar_change(sku))
                                     && matches!(device.device_type(), DeviceType::Light))
                                 .then(|| device.note_mode_change());
                                 let queries = readback_dedup.filter(
@@ -1950,6 +1963,42 @@ mod energy_test {
         .unwrap();
         assert!(packet.state.answers_other_client());
         assert_eq!(packet.state.uptime_seconds(), Some(325070));
+    }
+
+    /// Trimmed from an H6046 (Wi-Fi 1.02.00): the report after a "turn on" with
+    /// only its right bar lit, then how it acknowledges a bar command
+    #[test]
+    fn a_light_bar_report_says_which_bars_are_lit() {
+        let mut device = Device::new("H6046", "AA:BB:CC:DD:EE:FF:60:46");
+        let packet = |command: &str, body: &[u8]| -> Packet {
+            let frames = Base64HexBytes::with_bytes(body.to_vec()).base64();
+            let json = serde_json::json!({
+                "sku": "H6046", "device": "AA:BB:CC:DD:EE:FF:60:46", "cmd": command,
+                "state": {}, "op": {"command": frames},
+            });
+            from_json(json.to_string()).unwrap()
+        };
+        device.note_toggle_request("rightBar", false);
+        device.note_toggle_request("leftBar", false);
+        let report = packet("status", &[0xaa, 0x33, 0x10]);
+        merge_iot_packet(&mut device, "H6046", &report);
+        let bars = device.lit_bars.unwrap();
+        assert_eq!((bars.left, bars.right), (false, true));
+        assert_eq!(device.requested_toggle("leftBar"), None, "confirmed");
+        assert_eq!(device.requested_toggle("rightBar"), Some(false));
+        assert!(!report.announces_bar_change("H6046"));
+
+        // It does not name the bars, so the lamp is asked for its status
+        let ack = packet("ptReal", &[0x33, 0x33, 0x00]);
+        merge_iot_packet(&mut device, "H6046", &ack);
+        assert_eq!(device.lit_bars, Some(bars));
+        assert!(ack.announces_bar_change("H6046"));
+        assert!(!ack.announces_bar_change("H6061"));
+
+        // Elsewhere the same bytes may mean something else
+        let mut other = Device::new("H6061", "AA:BB:CC:DD:EE:FF:60:61");
+        merge_iot_packet(&mut other, "H6061", &report);
+        assert_eq!(other.lit_bars, None);
     }
 
     #[test]

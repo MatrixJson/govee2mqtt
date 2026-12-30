@@ -1,3 +1,4 @@
+use crate::light_bars::LitBars;
 use crate::segment_frames;
 use anyhow::anyhow;
 use anyhow::Context;
@@ -446,6 +447,18 @@ impl PacketManager {
                         pillar: flags & FLOOR_LAMP_PILLAR_BIT != 0,
                     },
                 ))
+            },
+        ));
+
+        // Which bars of a pair are lit, see `light_bars`
+        all_codecs.push(PacketCodec::new(
+            crate::light_bars::LIGHT_BAR_SKUS,
+            |_: &LitBars| anyhow::bail!("LitBars is a device report; see LitBars::command"),
+            |data| {
+                let [0xaa, 0x33, bits, ..] = data else {
+                    anyhow::bail!("not an aa 33 report for LitBars");
+                };
+                Ok(GoveeBlePacket::NotifyLitBars(LitBars::from_bits(*bits)))
             },
         ));
 
@@ -2266,6 +2279,7 @@ pub enum GoveeBlePacket {
     NotifyH2800RadarConfig(NotifyH2800RadarConfig),
     NotifySegmentColors(NotifySegmentColors),
     NotifyOscillation(NotifyOscillation),
+    NotifyLitBars(LitBars),
     SetHumidifierNightlight(SetHumidifierNightlightParams),
     NotifyHumidifierMode(NotifyHumidifierMode),
     SetHumidifierMode(SetHumidifierMode),
@@ -2344,6 +2358,12 @@ impl Base64HexBytes {
     /// contents zeroed, so it says that the mode changed but not to what.
     pub fn is_mode_command(&self) -> bool {
         matches!(self.0 .0.as_slice(), [0x33, 0x05, ..])
+    }
+
+    /// Whether this is a `33 33` command, which lights some of the bars of a
+    /// lamp. It is pushed back with its contents zeroed too.
+    pub fn is_light_bar_command(&self) -> bool {
+        matches!(self.0 .0.as_slice(), [0x33, 0x33, ..])
     }
 
     pub fn encode_for_sku<T: 'static>(sku: &str, value: &T) -> anyhow::Result<Self> {

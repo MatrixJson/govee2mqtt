@@ -5,6 +5,7 @@ use crate::ble::{
 use crate::frame_switches::FrameSwitch;
 use crate::hass_mqtt::light::{colour_without_effect, NO_EFFECT};
 use crate::lan_api::{scene_effect_packets, Client as LanClient, DeviceColor, LanDevice};
+use crate::light_bars::LightBar;
 use crate::music::{DirectStyle, StyleRoute, StyleShape};
 use crate::platform_api::{
     rate_limit_of, DeviceCapability, DeviceParameters, DeviceType, GoveeApiClient, HttpDeviceInfo,
@@ -1647,6 +1648,28 @@ impl State {
         }
 
         anyhow::bail!("Unable to set {instance} for {device}");
+    }
+
+    /// Switches one bar of a pair of light bars. See `light_bars` for what the
+    /// lamp makes of it.
+    pub async fn device_set_light_bar(
+        self: &Arc<Self>,
+        device: &Device,
+        bar: LightBar,
+        on: bool,
+    ) -> anyhow::Result<()> {
+        let bars = device.lit_bars_after(bar, on);
+        if bars.is_dark() {
+            return self.device_power_on(device, false).await;
+        }
+        let what = format!("set {} to {on}", bar.instance());
+        self.send_pt_real_lan_or_iot(device, bars.command().base64(), &what)
+            .await?;
+        // After the bars: a lamp that is switched on first lights both
+        if !device.device_state().is_some_and(|state| state.on) {
+            self.device_power_on(device, true).await?;
+        }
+        Ok(())
     }
 
     /// Turns a switch on or off that the device takes as a frame of the Govee
@@ -4894,11 +4917,73 @@ mod tests {
                         shows.color_temperature_kelvin =
                             data["colorTemInKelvin"].as_u64().unwrap() as u32;
                     }
+                    "ptReal" => {}
                     other => panic!("unexpected {other}"),
                 }
             }
         });
         seen
+    }
+
+    /// From Home Assistant's switch to what the lamp is sent, and what the
+    /// switches show
+    #[tokio::test]
+    async fn one_light_bar_is_switched_without_the_other() {
+        use crate::light_bars::LitBars;
+        const ID: &str = "H6:04:6B:AR:S0:00:00:01";
+        let state: StateHandle = Arc::new(State::new());
+        let seen = lan_lamp(&state, "H6046", ID, "", 0).await;
+        let switch = async |instance: &str, command: &str| {
+            crate::service::hass::apply_switch_command(command, ID, instance, &state)
+                .await
+                .unwrap();
+            // Bar commands are not answered, so the lamp may read them later
+            sleep(Duration::from_millis(50)).await;
+            std::mem::take(&mut *seen.lock().unwrap())
+        };
+        let report = async |bits: u8| {
+            let mut lamp = state.device_mut("H6046", ID).await;
+            lamp.set_lit_bars(LitBars::from_bits(bits));
+        };
+        let bars = |bits: u8| {
+            let frame = Base64HexBytes::with_bytes(vec![0x33, 0x33, bits]).base64();
+            (
+                "ptReal".to_string(),
+                serde_json::json!({ "command": frame }),
+            )
+        };
+        let turn = |on: u8| ("turn".to_string(), serde_json::json!({ "value": on }));
+
+        // Before the lamp has said which bars are lit: it is on, so both are
+        let device = state.device_by_id(ID).await.unwrap();
+        state.device_power_on(&device, true).await.unwrap();
+        seen.lock().unwrap().clear();
+        assert_eq!(switch("leftBar", "OFF").await, [bars(0x10)]);
+        report(0x10).await;
+
+        // Commands in a row, before the lamp has confirmed any of them
+        assert_eq!(switch("leftBar", "ON").await, [bars(0x11)]);
+        assert_eq!(switch("rightBar", "OFF").await, [bars(0x01)]);
+        // An older report does not turn the switch back
+        report(0x11).await;
+        let device = state.device_by_id(ID).await.unwrap();
+        assert_eq!(device.requested_toggle("rightBar"), Some(false));
+
+        // The last bar takes the lamp with it, so that the light is off too
+        assert_eq!(switch("leftBar", "OFF").await, [turn(0)]);
+        // Nothing that was told before counts for a lamp that is off, and the
+        // bar comes before the power: otherwise both light up for a moment
+        assert_eq!(switch("rightBar", "ON").await, [bars(0x10), turn(1)]);
+        report(0x10).await;
+
+        // Switched off and on as a whole, which lights both. The last report
+        // is from while it was off.
+        let device = state.device_by_id(ID).await.unwrap();
+        state.device_power_on(&device, false).await.unwrap();
+        report(0x00).await;
+        state.device_power_on(&device, true).await.unwrap();
+        seen.lock().unwrap().clear();
+        assert_eq!(switch("rightBar", "OFF").await, [bars(0x01)]);
     }
 
     #[tokio::test]
