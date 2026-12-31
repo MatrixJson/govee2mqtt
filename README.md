@@ -212,6 +212,9 @@ Contributions to this fork:
   ([#8](https://github.com/fleshinachair/govee2mqtt-revived/pull/8))
 * [Brian Egge](https://github.com/brianegge): the H6602's scenes
   ([#85](https://github.com/fleshinachair/govee2mqtt-revived/pull/85))
+* [Jason Willett](https://github.com/MatrixJson): fan entities for the H1310 and
+  H1370 ceiling fans
+  ([#95](https://github.com/fleshinachair/govee2mqtt-revived/pull/95))
 
 Fixes adapted from other forks of wez/govee2mqtt:
 

@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): ninety-seventh pre-release
+# Govee to MQTT (Revived): ninety-eighth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -32,6 +32,15 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the ninety-seventh pre-release
+
+* **Ceiling fans H1310 and H1370: a fan entity** with on/off, speed and direction, so
+  that fan cards, voice control and automations can use them as fans. Setting a speed
+  starts a fan that is stopped, and speed 0 stops the fan without touching the light.
+  It needs a Govee API key; to follow the remote and the Govee app it needs your Govee
+  account as well. The light, the switches and the Fan Speed select stay as they are.
+  By MatrixJson (#95), who tried it on an H1310. Not tried on an H1370.
 
 ## New since the ninety-sixth pre-release
 

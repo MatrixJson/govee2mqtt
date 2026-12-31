@@ -37,7 +37,17 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: ninety-seventh pre-release
+## Status: ninety-eighth pre-release
+
+On 2026-12-31, fleshinachair/govee2mqtt-revived#95 by MatrixJson: a `fan` entity for the
+H1310 and H1370 (`hass_mqtt/ceiling_fan.rs`), tried by them on one H1310. Changed on
+top: it is named "Fan", because the light has the bare device name and Home Assistant's
+voice control refuses a name that two entities share (read in its code, not tried).
+Open: whether a stopped fan keeps a speed that it is sent just before "on".
+
+---
+
+## Earlier status: ninety-seventh pre-release
 
 On 2026-12-31, at the maintainer's suggestion, for fleshinachair/govee2mqtt-revived#87:
 `service/off_watch.rs` times what a LAN lamp says after "off", to see whether it comes

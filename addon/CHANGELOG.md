@@ -1,5 +1,11 @@
 # Changelog
 
+## Ninety-eighth pre-release
+
+- The ceiling fans H1310 and H1370 get a fan entity with on/off, speed and direction. The light, the switches and the Fan Speed select stay
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Ninety-seventh pre-release
 
 - The log says when a light with LAN control that needed more than one "off" went off, and whether it came back on within seconds. Report a problem counts it
