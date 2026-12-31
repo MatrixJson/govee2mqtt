@@ -20,6 +20,8 @@ function kelvin_to_rgb(kelvin) {
   return [clamp(r), clamp(g), clamp(b)];
 }
 
+const to_hex = (rgb) => `#${rgb.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+
 // Icons for devices whose model has none of its own
 const TYPE_ICONS = {
   'devices.types.light': 'mdi:lightbulb',
@@ -197,6 +199,11 @@ export class DeviceList extends LitElement {
     this.requestUpdate();
   }
 
+  // White and colour end each other, so a choice of one drops the other
+  _forget(id, kind) {
+    this._held.delete(`${id} ${kind}`);
+  }
+
   // Send a command, and go back to the reported value if it is refused
   async _send(id, kind, path) {
     let ok = false;
@@ -284,6 +291,7 @@ export class DeviceList extends LitElement {
     if (this._touch?.scrolled) {
       return;
     }
+    this._forget(e.target.dataset.id, 'color');
     this._hold(e.target.dataset.id, 'kelvin', Number(e.target.value), 30);
   }
 
@@ -299,6 +307,7 @@ export class DeviceList extends LitElement {
 
   // While a colour is being picked, a refresh must leave it alone
   _drag_color(e) {
+    this._forget(e.target.dataset.id, 'kelvin');
     this._hold(e.target.dataset.id, 'color', e.target.value, 300);
   }
 
@@ -339,41 +348,60 @@ export class DeviceList extends LitElement {
     return [...groups.entries()];
   }
 
-  // A tile in the light's current colour, grey when it is off
-  _render_icon(item) {
-    const path = ICONS[item.icon] ?? ICONS[TYPE_ICONS[item.device_type]] ?? ICONS['mdi:lightbulb'];
-    const state = item.state;
-    let style = nothing;
+  // The colour of a light, the same in its tile and in its colour control
+  _shown_color(item) {
+    if (!item.state) {
+      return '#000000';
+    }
+    const { r, g, b } = item.state.color;
+    let rgb = [r, g, b];
+    const kelvin = this._shown(item.id, 'kelvin', item.state.kelvin);
+    if (kelvin > 0) {
+      // A colour temperature wins, as it does in Home Assistant: some
+      // lights go on reporting the last colour beside it
+      rgb = kelvin_to_rgb(kelvin);
+    } else if (r + g + b === 0) {
+      // Showing a white temperature rather than a colour
+      rgb = [255, 214, 170];
+    }
+    return this._shown(item.id, 'color', to_hex(rgb));
+  }
 
+  // A tile says whether the device is on: filled when it is, in the light's
+  // current colour where there is one, and only an outline when it is off
+  _render_icon(item) {
+    const unreachable = item.controllable === false;
+    // Nothing describes most Bluetooth-only devices, and those count as lights
+    const by_type = unreachable && item.device_type === 'devices.types.light'
+      ? 'mdi:bluetooth'
+      : TYPE_ICONS[item.device_type];
+    const path = ICONS[item.icon] ?? ICONS[by_type] ?? ICONS['mdi:lightbulb'];
+    const picture = html`<svg viewBox="0 0 24 24" aria-hidden="true">${svg`<path fill="currentColor" d=${path}></path>`}</svg>`;
+
+    // Nothing to switch on a sensor, or on a device this bridge cannot reach
+    if (unreachable || NO_POWER.has(item.device_type)) {
+      return html`<span class="device-icon">${picture}</span>`;
+    }
+
+    const state = item.state;
     // A switch just flipped shows at once, as the power switch does
     const reported = Boolean(state?.on);
     const power = this._shown(item.id, 'power', reported);
     const lit = power !== reported ? power : Boolean(state?.light_on ?? state?.on);
 
+    let style = nothing;
     if (state && lit && !NO_COLOR.has(item.device_type)) {
-      let {r, g, b} = state.color;
-      if (state.kelvin > 0) {
-        // A colour temperature wins, as it does in Home Assistant: some
-        // lights go on reporting the last colour beside it
-        [r, g, b] = kelvin_to_rgb(state.kelvin);
-      } else if (r + g + b === 0) {
-        // Showing a white temperature rather than a colour
-        [r, g, b] = [255, 214, 170];
-      }
-      const dark = 0.299 * r + 0.587 * g + 0.114 * b > 150;
-      style = `background-color: rgb(${r}, ${g}, ${b}); color: ${dark ? '#000' : '#fff'}`;
+      const color = this._shown_color(item);
+      const value = parseInt(color.slice(1), 16);
+      const [r, g, b] = [value >> 16, (value >> 8) & 255, value & 255];
+      const bright = 0.299 * r + 0.587 * g + 0.114 * b > 150;
+      style = `background-color: ${color}; color: ${bright ? '#000' : '#fff'}`;
     }
 
-    const picture = html`<svg viewBox="0 0 24 24" aria-hidden="true">${svg`<path fill="currentColor" d=${path}></path>`}</svg>`;
-
-    // Nothing to switch on a sensor, or on a device this bridge cannot reach
-    if (item.controllable === false || NO_POWER.has(item.device_type)) {
-      return html`<span class="device-icon" style=${style}>${picture}</span>`;
-    }
     return html`
       <button
         type="button"
-        class="device-icon"
+        class="device-icon ${power ? 'is-on' : ''} ${item.missing && power === reported ? 'is-missing' : ''}"
         style=${style}
         data-id=${item.id}
         title="Switch ${power ? 'off' : 'on'}"
@@ -389,16 +417,25 @@ export class DeviceList extends LitElement {
     if (!state) {
       return item.group ? 'Govee reports no status for groups' : 'Waiting for the first reading';
     }
+    // Like the tile, this does not wait for the bridge to report a change
+    const power = this._shown(item.id, 'power', state.on);
     if (item.group) {
-      return `${state.on ? 'On' : 'Off'} (as last asked: Govee reports no status for groups)`;
+      return `${power ? 'On' : 'Off'} (as last asked: Govee reports no status for groups)`;
     }
     if (NO_POWER.has(item.device_type)) {
       return 'Sensor';
     }
-    if (!state.on) {
-      return 'Off';
+    if (power !== state.on) {
+      // The rest is of the time before it was switched
+      return power ? 'On' : 'Off';
     }
-    const parts = ['On'];
+    // It may have lost its power since. A phone has no room for the tooltip
+    // of the status, which says so too
+    const seen = item.missing ? 'Last seen: ' : '';
+    if (!power) {
+      return `${seen}Off`;
+    }
+    const parts = [`${seen}On`];
     if (item.device_type === 'devices.types.light') {
       parts.push(`${state.brightness}%`);
     }
@@ -526,9 +563,6 @@ export class DeviceList extends LitElement {
 
   // The controls of a device, or nothing in place of one that it has no use for
   _controls(item) {
-    const color_value = (item.state?.color.r << 16) | (item.state?.color.g << 8) | (item.state?.color.b);
-    const rgb_hex = `#${color_value.toString(16).padStart(6, '0')}`;
-
     // Nothing here can reach a Bluetooth-only device
     const unreachable = item.controllable === false;
 
@@ -551,7 +585,7 @@ export class DeviceList extends LitElement {
         @input=${this._drag_color}
         @change=${this._set_color}
         type="color"
-        .value=${live(this._shown(item.id, 'color', rgb_hex))}>`;
+        .value=${live(this._shown_color(item))}>`;
 
     const brightness = unreachable || item.device_type !== 'devices.types.light' ? nothing : html`
       <input

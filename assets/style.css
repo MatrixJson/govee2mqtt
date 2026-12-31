@@ -94,9 +94,6 @@ body {
   justify-content: center;
   width: 2.25rem;
   height: 2.25rem;
-  border: 1px solid var(--bs-border-color);
-  border-radius: 0.5rem;
-  background-color: var(--bs-secondary-bg);
   color: var(--bs-secondary-color);
 }
 
@@ -105,10 +102,27 @@ body {
   height: 1.4rem;
 }
 
-/* The tile beside a name switches the device on and off */
+/* The tile beside a name switches the device on and off. It is an outline when
+   that is off. When it is on it has a blue edge, so that a white light shows on
+   a white page too, and is filled: with a light's own colour, or else with blue.
+   What cannot be switched has only its icon, without a tile. */
 button.device-icon {
   padding: 0;
+  border: 2px solid var(--bs-border-color);
+  border-radius: 0.5rem;
+  background: none;
   cursor: pointer;
+}
+
+button.device-icon.is-on {
+  border-color: var(--bs-primary);
+  background-color: var(--bs-primary);
+  color: #fff;
+}
+
+/* Nothing heard from it for a while, so it may not be on at all */
+button.device-icon.is-missing {
+  opacity: 0.4;
 }
 
 button.device-icon:hover {
