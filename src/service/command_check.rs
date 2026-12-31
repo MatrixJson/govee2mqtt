@@ -193,6 +193,20 @@ impl CommandChecks {
         result
     }
 
+    /// The light went on saying otherwise after a power command over the LAN,
+    /// for as long as it was asked. Counts that now, as the same command goes
+    /// out another way next and takes its place.
+    pub fn lan_power_was_ignored(&mut self) {
+        let Some(sent) = self.power.take_if(|sent| sent.route == Route::Lan) else {
+            return;
+        };
+        let tally = self
+            .tallies
+            .entry(sent.setting.tally_name(sent.route))
+            .or_default();
+        tally.not_followed = tally.not_followed.saturating_add(1);
+    }
+
     pub fn account_misses_in_a_row(&self) -> u32 {
         self.account_misses_in_a_row
     }

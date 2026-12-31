@@ -963,19 +963,19 @@ impl State {
         self: &Arc<Self>,
         device: &LanDevice,
         command: LampCommand,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         command.send_over_lan(device).await?;
         self.confirm_lan_command(device, command).await
     }
 
     /// Waits until the lamp's status agrees with `command`, which was just
     /// sent. While it does not, the command goes out again: a lost packet
-    /// would leave the lamp as it was.
+    /// would leave the lamp as it was. Returns whether it agreed in time.
     async fn confirm_lan_command(
         self: &Arc<Self>,
         device: &LanDevice,
         command: LampCommand,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         self.await_lan_status(device, command, command.lan_sends())
             .await
     }
@@ -987,7 +987,7 @@ impl State {
         device: &LanDevice,
         command: LampCommand,
         sends: u32,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         let Some(client) = self.get_lan_client().await else {
             anyhow::bail!("LAN control unavailable: no LAN client connected");
         };
@@ -995,9 +995,10 @@ impl State {
         let deadline = first_sent + Duration::from_secs(5);
         let mut sends_left = sends.saturating_sub(1);
         let mut sent = first_sent;
+        let mut is_confirmed = false;
         while Instant::now() <= deadline {
             let status = client.query_status(device).await?;
-            let is_confirmed = command.is_confirmed_by(&status, first_sent.elapsed());
+            is_confirmed = command.is_confirmed_by(&status, first_sent.elapsed());
             let is_due = sends_left > 0 && command.lan_resend_due(sent.elapsed(), status.on);
             self.device_mut(&device.sku, &device.device)
                 .await
@@ -1014,7 +1015,7 @@ impl State {
             sleep(Duration::from_millis(100)).await;
         }
         self.notify_of_state_change(&device.device).await?;
-        Ok(())
+        Ok(is_confirmed)
     }
 
     pub async fn device_control<V: Into<JsonValue>>(
@@ -1166,10 +1167,7 @@ impl State {
         if !restarts_on_lan_power(&lan_dev.sku, &lan_dev.wifi_version_soft) {
             return Some(lan_dev);
         }
-        let through_account = device.iot_api_supported() && self.iot_device(device).await.is_some();
-        let through_api =
-            device.http_device_info.is_some() && self.get_platform_client().await.is_some();
-        if !through_account && !through_api {
+        if !self.has_cloud_route(device).await {
             log::warn!(
                 "Switching {device} over the LAN restarts it with firmware {:?}. Sign in to \
                  the Govee account or give an API key to avoid that",
@@ -1178,6 +1176,44 @@ impl State {
             return Some(lan_dev);
         }
         None
+    }
+
+    /// Whether the Govee account or the API key can carry a power command
+    async fn has_cloud_route(&self, device: &Device) -> bool {
+        let through_account = device.iot_api_supported() && self.iot_device(device).await.is_some();
+        through_account
+            || (device.http_device_info.is_some() && self.get_platform_client().await.is_some())
+    }
+
+    /// Switches a lamp over the LAN. Returns whether that is all there is to do.
+    ///
+    /// Some lamps answer over the LAN and ignore what they are told there
+    /// (fleshinachair/govee2mqtt-revived#87). One that still says it is on after
+    /// every "off" is to be switched off through the cloud as well. Not so for
+    /// "on": by then somebody may have switched the lamp off by hand.
+    async fn switch_over_lan(
+        self: &Arc<Self>,
+        device: &Device,
+        lan_dev: &LanDevice,
+        on: bool,
+    ) -> anyhow::Result<bool> {
+        self.note_command(device, Route::Lan, Setting::Power(on))
+            .await;
+        let command = LampCommand::Power(on);
+        let is_confirmed = self.send_lan_command(lan_dev, command).await?;
+        if is_confirmed || on || !self.has_cloud_route(device).await {
+            return Ok(true);
+        }
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .command_checks
+            .lan_power_was_ignored();
+        log::warn!(
+            "{device} still says it is on after \"off\" went to it {} times over the LAN. \
+             Switching it off through Govee's cloud",
+            command.lan_sends()
+        );
+        Ok(false)
     }
 
     /// Asks a lamp on the LAN whether it is on. `None` if it does not say.
@@ -1228,11 +1264,9 @@ impl State {
 
         if let Some(lan_dev) = self.lan_for_power(device).await {
             log::info!("Using LAN API to set {device} light power state");
-            self.note_command(device, Route::Lan, Setting::Power(on))
-                .await;
-            self.send_lan_command(lan_dev, LampCommand::Power(on))
-                .await?;
-            return Ok(());
+            if self.switch_over_lan(device, lan_dev, on).await? {
+                return Ok(());
+            }
         }
 
         if device.iot_api_supported() {
@@ -1337,11 +1371,9 @@ impl State {
     ) -> anyhow::Result<()> {
         if let Some(lan_dev) = self.lan_for_power(device).await {
             log::info!("Using LAN API to set {device} power state");
-            self.note_command(device, Route::Lan, Setting::Power(on))
-                .await;
-            self.send_lan_command(lan_dev, LampCommand::Power(on))
-                .await?;
-            return Ok(());
+            if self.switch_over_lan(device, lan_dev, on).await? {
+                return Ok(());
+            }
         }
 
         if device.iot_api_supported() {
@@ -4857,6 +4889,94 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
+    /// fleshinachair/govee2mqtt-revived#87
+    #[tokio::test]
+    async fn a_lamp_that_ignores_off_over_the_lan_is_switched_off_through_the_cloud() {
+        // What the lamp gets over the LAN, and what the Platform API gets
+        async fn switch(
+            id: &str,
+            missed: std::ops::Range<usize>,
+            has_api_key: bool,
+            switches: &[bool],
+            light_only: bool,
+        ) -> (
+            Vec<JsonValue>,
+            Vec<JsonValue>,
+            crate::service::command_check::Tally,
+        ) {
+            let state: StateHandle = Arc::new(State::new());
+            let seen = lan_lamp_missing(&state, "H70A1", id, "1.06.24", missed).await;
+            let (base_url, captured) = spawn_platform_control_mock().await;
+            if has_api_key {
+                state
+                    .set_platform_client(GoveeApiClient::new_for_test("test-key", base_url))
+                    .await;
+            }
+            state.device_mut("H70A1", id).await.set_http_device_info(
+                serde_json::from_value(serde_json::json!({
+                    "sku": "H70A1",
+                    "device": id,
+                    "deviceName": "Outdoor",
+                    "type": "devices.types.light",
+                    "capabilities": [{
+                        "type": "devices.capabilities.on_off",
+                        "instance": "powerSwitch",
+                        "parameters": {"dataType": "ENUM", "options": [
+                            {"name": "on", "value": 1}, {"name": "off", "value": 0}
+                        ]}
+                    }],
+                }))
+                .unwrap(),
+            );
+            for on in switches {
+                let device = state.device_by_id(id).await.unwrap();
+                if light_only {
+                    state.device_light_power_on(&device, *on).await.unwrap();
+                } else {
+                    state.device_power_on(&device, *on).await.unwrap();
+                }
+            }
+            let lan = seen
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, data)| data["value"].clone())
+                .collect();
+            let cloud = captured
+                .lock()
+                .await
+                .iter()
+                .map(|request| request["payload"]["capability"]["value"].clone())
+                .collect();
+            let device = state.device_by_id(id).await.unwrap();
+            let tally = device.command_checks.tallies().get("power_lan").copied();
+            (lan, cloud, tally.unwrap_or_default())
+        }
+
+        // They wait for the lamp, so all at once
+        let (ignored, light_only, late, on, no_cloud) = tokio::join!(
+            switch("H7:0A:1I:GN:OR:ES:00:01", 0..9, true, &[false], false),
+            switch("H7:0A:1I:GN:OR:ES:00:02", 0..9, true, &[false], true),
+            switch("H7:0A:1I:GN:OR:ES:00:03", 0..2, true, &[false], false),
+            switch("H7:0A:1I:GN:OR:ES:00:04", 1..9, true, &[false, true], false),
+            switch("H7:0A:1I:GN:OR:ES:00:05", 0..9, false, &[false], false),
+        );
+        for (lan, cloud, tally) in [ignored, light_only] {
+            assert_eq!(lan, [0, 0, 0]);
+            assert_eq!(cloud, [0]);
+            assert_eq!((tally.followed, tally.not_followed), (0, 1));
+        }
+        // The third "off" worked
+        assert_eq!(late.0, [0, 0, 0]);
+        assert!(late.1.is_empty());
+        assert_eq!((late.2.followed, late.2.not_followed), (1, 0));
+        // "On" is never sent another way
+        assert_eq!(on.0, [0, 1, 1, 1]);
+        assert!(on.1.is_empty());
+        // Without an account or API key it stays as it was
+        assert_eq!(no_cloud.0, [0, 0, 0]);
+    }
+
     type SeenCommands = Arc<std::sync::Mutex<Vec<(String, JsonValue)>>>;
 
     /// A lamp on the loopback that is on and answers status queries. It takes
@@ -4866,7 +4986,18 @@ mod tests {
         sku: &str,
         id: &str,
         firmware: &str,
-        mut missed: usize,
+        missed: usize,
+    ) -> SeenCommands {
+        lan_lamp_missing(state, sku, id, firmware, 0..missed).await
+    }
+
+    /// The same, with the first and last command it takes no notice of
+    async fn lan_lamp_missing(
+        state: &StateHandle,
+        sku: &str,
+        id: &str,
+        firmware: &str,
+        missed: std::ops::Range<usize>,
     ) -> SeenCommands {
         let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
             .await
@@ -4892,6 +5023,7 @@ mod tests {
                 brightness: 100,
                 ..Default::default()
             };
+            let mut nth = 0;
             let mut buf = [0u8; 2048];
             while let Ok((len, from)) = sock.recv_from(&mut buf).await {
                 let json: JsonValue = serde_json::from_slice(&buf[..len]).unwrap();
@@ -4905,8 +5037,8 @@ mod tests {
                     .lock()
                     .unwrap()
                     .push((command.clone(), data.clone()));
-                if missed > 0 {
-                    missed -= 1;
+                nth += 1;
+                if missed.contains(&(nth - 1)) {
                     continue;
                 }
                 match command.as_str() {

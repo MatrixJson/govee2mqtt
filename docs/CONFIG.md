@@ -270,7 +270,9 @@ The log says so when it notices that a light often misses commands.
 * A light that does not follow three commands in a row is controlled with the API
   key for the next 24 hours, which is slower. Then the account is tried again.
   Without an API key it stays with the account.
-* Lights with LAN control are not affected. What they miss is always sent again.
+* Lights with LAN control are not affected. What they miss is always sent again. If
+  one still says it is on after three times "off", it is switched off through the
+  account or API key, where there is one.
 
 This is new, and few models have been tried. **Report a problem** on the web page
 lists how often each light answered (`account_answers`), which helps.
