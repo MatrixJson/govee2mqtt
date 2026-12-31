@@ -266,7 +266,8 @@ once after 120 s when a sign-in failed right after a 2FA code was entered.
   Availability is `gv2mqtt/availability`.
 - Add command topics through `hass_mqtt/command_routes.rs`, which ties each
   advertised topic to a route. Tests enforce this.
-- Fans and air purifiers also get a `fan` entity (`hass_mqtt/fan.rs`). It is
+- Fans and air purifiers also get a `fan` entity (`hass_mqtt/fan.rs`), and so do
+  the ceiling fans that Govee lists as lights (`hass_mqtt/ceiling_fan.rs`). It is
   additive: switches and work-mode entities remain.
 - `unique_id` and topic shapes are user-facing API. Changing them breaks
   existing dashboards and automations.
