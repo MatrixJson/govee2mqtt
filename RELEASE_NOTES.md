@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): ninety-sixth pre-release
+# Govee to MQTT (Revived): ninety-seventh pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -32,6 +32,16 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the ninety-sixth pre-release
+
+* **The log times a light that comes back on after "off".** The bridge sends "off"
+  again to a light that still says it is on. For such a light with LAN control, the log
+  now says when it went off, whether it came back on within seconds, and how long after
+  the last "off" that was. The bridge asks it six more times over 20 seconds for this;
+  a light that goes off the first time is not asked more often. **Report a problem**
+  counts these as `came_back_on`. This only watches: nothing changes in how lights are
+  switched. For #87.
 
 ## New since the ninety-fifth pre-release
 

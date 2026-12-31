@@ -1,5 +1,11 @@
 # Changelog
 
+## Ninety-seventh pre-release
+
+- The log says when a light with LAN control that needed more than one "off" went off, and whether it came back on within seconds. Report a problem counts it
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Ninety-sixth pre-release
 
 - A light that ignores "off" over the LAN is switched off through your Govee account or API key

@@ -37,7 +37,18 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: ninety-sixth pre-release
+## Status: ninety-seventh pre-release
+
+On 2026-12-31, at the maintainer's suggestion, for fleshinachair/govee2mqtt-revived#87:
+`service/off_watch.rs` times what a LAN lamp says after "off", to see whether it comes
+back on right after a repeated one. Repeats came in on 2026-12-14 (a40822f); wez's
+bridge sends "off" once. Not seen on a real light yet. It cannot show a lamp that goes
+dark and never says so, as in the log of #87, where the H70A1 said it was on all along.
+If the repeats turn out to wake it, send "off" once to that model.
+
+---
+
+## Earlier status: ninety-sixth pre-release
 
 On 2026-12-31, from Cweatherington's log (fleshinachair/govee2mqtt-revived#87) and
 jknysz's reports (#57, #93, #94): `State::switch_over_lan` goes on to the cloud when a

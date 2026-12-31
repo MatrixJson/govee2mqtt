@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the ninety-seventh pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A light with LAN control that comes back on after you switch it off | Switch it off once in Home Assistant, watch the light, and wait half a minute | Whether the light itself went dark, and the lines about it in the log |
+
 New in the ninety-sixth pre-release:
 
 | You have | Try | Tell us |
