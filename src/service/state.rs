@@ -11,7 +11,7 @@ use crate::light_bars::LightBar;
 use crate::music::{DirectStyle, StyleRoute, StyleShape};
 use crate::platform_api::{
     rate_limit_of, DeviceCapability, DeviceParameters, DeviceType, GoveeApiClient, HttpDeviceInfo,
-    MusicModeSettings, FAN_SPEED_INSTANCE,
+    MusicModeSettings, FAN_SPEED_INSTANCE, FAN_TOGGLE_INSTANCE,
 };
 use crate::scene_speed::SceneSpeed;
 use crate::service::account_commands::{Due, ANSWER_DUE};
@@ -413,6 +413,7 @@ impl State {
         if let Some(device) = self.devices_by_id.lock().await.get_mut(&device.id) {
             device.account_commands.superseded();
             device.outside_changes.commanded(chrono::Utc::now());
+            device.off_watch.stop();
         }
         // Which lights are in a group is not known
         if device.is_group() {
@@ -1023,6 +1024,12 @@ impl State {
             }
             if is_due {
                 log::info!("{device:?} has not taken {command:?}; sending it again");
+                if command == LampCommand::Power(false) {
+                    self.device_mut(&device.sku, &device.device)
+                        .await
+                        .off_watch
+                        .sent(chrono::Utc::now());
+                }
                 command.send_over_lan(device).await?;
                 sends_left -= 1;
                 sent = Instant::now();
@@ -1293,6 +1300,9 @@ impl State {
                 return Ok(LanOutcome::Silent);
             }
         };
+        if !on {
+            self.follow_repeated_off(&device.id).await;
+        }
         if is_confirmed || on || !self.has_cloud_route(device).await {
             return Ok(LanOutcome::Done);
         }
@@ -1306,6 +1316,36 @@ impl State {
             command.lan_sends()
         );
         Ok(LanOutcome::Ignored)
+    }
+
+    /// Goes on asking a lamp that needed more than one "off", in the background,
+    /// so that the log says whether and when it came back on
+    async fn follow_repeated_off(self: &Arc<Self>, id: &str) {
+        let was_repeated = |device: &Device| device.off_watch.sends().is_some_and(|n| n > 1);
+        if !self
+            .device_by_id(id)
+            .await
+            .is_some_and(|d| was_repeated(&d))
+        {
+            return;
+        }
+        let state = self.clone();
+        let id = id.to_string();
+        tokio::spawn(async move {
+            for delay in [1, 2, 3, 4, 5, 5] {
+                sleep(Duration::from_secs(delay)).await;
+                // It came back on, or was told something else
+                let Some(device) = state.device_by_id(&id).await.filter(was_repeated) else {
+                    return;
+                };
+                state.is_lan_lamp_on(&device).await;
+            }
+            if let Some(device) = state.device_by_id(&id).await.filter(was_repeated) {
+                if device.off_watch.is_off() {
+                    log::info!("{device} has stayed off");
+                }
+            }
+        });
     }
 
     /// Asks a lamp on the LAN whether it is on. `None` if it does not say.
@@ -1407,7 +1447,9 @@ impl State {
         anyhow::bail!("Unable to control light power state for {device}");
     }
 
-    /// Sets the speed of a ceiling fan by the name Govee gives it
+    /// Sets the speed of a ceiling fan by the name Govee gives it, and starts
+    /// the fan if it is not known to run. An H1310 starts by itself, but only
+    /// its reports say so, and those need a Govee account.
     pub async fn device_set_fan_speed(
         self: &Arc<Self>,
         device: &Device,
@@ -1439,7 +1481,14 @@ impl State {
                 Device::is_fan_speed_request_overruled,
             );
         }
-        self.notify_of_state_change(&device.id).await
+        self.notify_of_state_change(&device.id).await?;
+
+        let can_start = info.capability_by_instance(FAN_TOGGLE_INSTANCE).is_some();
+        if can_start && crate::hass_mqtt::ceiling_fan::is_on(device) != Some(true) {
+            crate::service::hass::set_platform_toggle(self, device, FAN_TOGGLE_INSTANCE, true)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Choose the HDMI input of a sync box, by the name Govee gives it
@@ -5187,6 +5236,30 @@ mod tests {
         assert!(on.1.is_empty());
         // Without an account or API key it stays as it was
         assert_eq!(no_cloud.0, [0, 0, 0]);
+    }
+
+    /// fleshinachair/govee2mqtt-revived#87
+    #[tokio::test]
+    async fn a_lamp_that_needed_two_offs_is_watched_for_coming_back_on() {
+        // How often it came back on, when something else switches it on
+        async fn came_back_on(id: &str, missed: usize) -> u32 {
+            let state: StateHandle = Arc::new(State::new());
+            lan_lamp(&state, "H70A1", id, "1.06.24", missed).await;
+            let device = state.device_by_id(id).await.unwrap();
+            state.device_power_on(&device, false).await.unwrap();
+            let lamp = device.lan_device.clone().unwrap();
+            lamp.send_turn(true).await.unwrap();
+            // It is asked 1 and 3 seconds later
+            sleep(Duration::from_millis(3500)).await;
+            let device = state.device_by_id(id).await.unwrap();
+            device.off_watch.came_back_on()
+        }
+        let (repeated, first_time) = tokio::join!(
+            came_back_on("H7:0A:1B:AC:KO:N0:00:01", 1),
+            came_back_on("H7:0A:1B:AC:KO:N0:00:02", 0),
+        );
+        assert_eq!(repeated, 1);
+        assert_eq!(first_time, 0, "a lamp that obeyed is not asked more often");
     }
 
     type SeenCommands = Arc<std::sync::Mutex<Vec<(String, JsonValue)>>>;

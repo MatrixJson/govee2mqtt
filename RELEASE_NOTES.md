@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): ninety-sixth pre-release
+# Govee to MQTT (Revived): ninety-ninth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -20,7 +20,8 @@ brought it back; a lamp added while the bridge was running gained its name
 and effects without a restart; an H6602 sync box shows the scene picked in the
 Govee app and the right brightness, and stays off once switched off; an H6076 whose
 power was cut went to Missing in Home Assistant after 15 minutes, and back to
-Available with the power; and the two bars of an H6046 switch one by one.
+Available with the power; the two bars of an H6046 switch one by one; and an H1310
+ceiling fan that was stopped starts at the speed picked in Home Assistant.
 Take a Home Assistant backup first. Moving from wez's add-on: see
 [the migration steps](README.md#migrating-from-wezgovee2mqtt-zero-entity-loss).
 What to try, and how to report it: [TESTING.md](TESTING.md).
@@ -32,6 +33,35 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the ninety-eighth pre-release
+
+* **Ceiling fans H1310 and H1370: the fan speeds are no longer among the light's
+  effects.** Set them with the fan entity or the Fan Speed select. An automation that
+  picks "Speed 3" as an effect of the light keeps working, and the light keeps the
+  scene it was showing. The bridge's own web page listed the speeds with the scenes, so
+  the speed can no longer be set there. By MatrixJson (#96), who tried it on an H1310.
+* **Every way of setting a fan speed now starts a fan that is stopped**, and Home
+  Assistant shows it as on without a Govee account too. Not tried on a real fan.
+
+## New since the ninety-seventh pre-release
+
+* **Ceiling fans H1310 and H1370: a fan entity** with on/off, speed and direction, so
+  that fan cards, voice control and automations can use them as fans. Setting a speed
+  starts a fan that is stopped, and speed 0 stops the fan without touching the light.
+  It needs a Govee API key; to follow the remote and the Govee app it needs your Govee
+  account as well. The light, the switches and the Fan Speed select stay as they are.
+  By MatrixJson (#95), who tried it on an H1310. Not tried on an H1370.
+
+## New since the ninety-sixth pre-release
+
+* **The log times a light that comes back on after "off".** The bridge sends "off"
+  again to a light that still says it is on. For such a light with LAN control, the log
+  now says when it went off, whether it came back on within seconds, and how long after
+  the last "off" that was. The bridge asks it six more times over 20 seconds for this;
+  a light that goes off the first time is not asked more often. **Report a problem**
+  counts these as `came_back_on`. This only watches: nothing changes in how lights are
+  switched. For #87.
 
 ## New since the ninety-fifth pre-release
 

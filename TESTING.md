@@ -66,6 +66,24 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the ninety-ninth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| An H1310 or H1370 ceiling fan | With the fan stopped, pick a speed in the Fan Speed select | Whether it starts, and whether Home Assistant shows the fan as on |
+
+New in the ninety-eighth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| An H1310 or H1370 ceiling fan | With the fan stopped, pick a speed on its new fan entity in Home Assistant | Whether it starts, and at that speed |
+
+New in the ninety-seventh pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A light with LAN control that comes back on after you switch it off | Switch it off once in Home Assistant, watch the light, and wait half a minute | Whether the light itself went dark, and the lines about it in the log |
+
 New in the ninety-sixth pre-release:
 
 | You have | Try | Tell us |

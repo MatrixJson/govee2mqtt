@@ -5,6 +5,22 @@ own entries below are maintained by hand, because its add-on versions are
 pinned in `addon/config.yaml` rather than tagged, and git-cliff sections the
 changelog by tag.
 
+## [2026.12.31.3] - 2026-12-31
+
+This release brings in everything from
+[govee2mqtt-revived](https://github.com/fleshinachair/govee2mqtt-revived) up to
+its ninety-ninth pre-release. The full list is in `RELEASE_NOTES.md`.
+
+### 🚀 Features
+
+- The log says when a light with LAN control that needed more than one "off"
+  went off, and whether it came back on soon after
+
+### 🐛 Bug Fixes
+
+- Picking a speed in the Fan Speed menu, or as an effect of the light, starts a
+  ceiling fan that is stopped, and Home Assistant shows the fan as on
+
 ## [2026.12.31.2] - 2026-12-31
 
 ### 🐛 Bug Fixes
