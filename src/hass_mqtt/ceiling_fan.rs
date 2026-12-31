@@ -120,8 +120,10 @@ impl CeilingFan {
             fan: CeilingFanConfig {
                 base: EntityConfig {
                     availability_topic: availability_topic(),
-                    // The fan takes the device name, as the light does
-                    name: None,
+                    // Not the bare device name, which the light has: Home
+                    // Assistant's voice control refuses a name that two
+                    // entities share, so it would no longer switch the light.
+                    name: Some("Fan".to_string()),
                     device_class: None,
                     origin: Origin::default(),
                     device: Device::for_device(device),
@@ -317,6 +319,8 @@ mod test {
         );
         // Automations depend on it
         assert_eq!(json["unique_id"], "gv2mqtt-AABBCCDDEEFF0012-fan");
+        // The light has the bare device name
+        assert_eq!(json["name"], "Fan");
         assert!(json.get("optimistic").is_none());
     }
 
