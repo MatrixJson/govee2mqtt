@@ -259,7 +259,7 @@ mod test {
     use crate::ble::NotifyFanState;
     use crate::hass_mqtt::fan::mqtt_fan_set_percentage;
     use crate::platform_api::from_json;
-    use crate::service::hass::{apply_switch_command, IdParameter};
+    use crate::service::hass::{apply_light_command, apply_switch_command, IdParameter};
     use crate::service::state::State as ServiceState;
     use mosquitto_rs::router::{Params, Payload, State};
     use serde_json::{json, Value as JsonValue};
@@ -463,6 +463,25 @@ mod test {
             .await;
             assert_eq!(sent, [(instance.to_string(), json!(value))]);
         }
+    }
+
+    /// The light does not list the speeds as effects, but automations may still
+    /// set them that way. That is no effect for the light to show.
+    #[tokio::test]
+    async fn a_speed_set_as_an_effect_of_the_light_reaches_the_fan_once() {
+        let mut device = h1310();
+        device.set_fan_state(report(true, 1, false));
+        let sent = requests_while(device, async |state| {
+            let payload = r#"{"state": "ON", "effect": "Speed 3"}"#;
+            apply_light_command(payload, DEVICE_ID, &state)
+                .await
+                .unwrap();
+            let device = state.device_by_id(DEVICE_ID).await.unwrap();
+            assert_eq!(device.fan_speed(), Some(3));
+            assert_eq!(device.active_scene_name(), None);
+        })
+        .await;
+        assert_eq!(sent, [(FAN_SPEED_INSTANCE.to_string(), json!(3))]);
     }
 
     #[tokio::test]

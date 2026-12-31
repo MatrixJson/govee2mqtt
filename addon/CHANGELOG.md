@@ -5,6 +5,19 @@ own entries below are maintained by hand, because its add-on versions are
 pinned in `addon/config.yaml` rather than tagged, and git-cliff sections the
 changelog by tag.
 
+## [2026.12.31.2] - 2026-12-31
+
+### 🐛 Bug Fixes
+
+- An automation that picks a fan speed as an effect of a ceiling fan's light
+  sets the speed the way the fan entity does. The speeds stay out of the
+  light's list of effects
+
+### ⚠️ Changes to check
+
+- The fan entity of a ceiling fan is now named "Fan", after its device, so that
+  it doesn't share a name with the light. Entity IDs stay the same
+
 ## [2026.12.31.1] - 2026-12-31
 
 This release brings in everything from
