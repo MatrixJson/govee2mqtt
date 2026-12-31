@@ -3536,7 +3536,8 @@ impl State {
                 if !has_all {
                     platform_signature = None;
                 }
-                let names = sort_and_dedup_scenes(names);
+                let mut names = sort_and_dedup_scenes(names);
+                names.retain(|name| fan_speed_called(device, name).is_none());
                 if !names.is_empty() {
                     let media = scene_media_by_name(&device.sku).await;
                     return Ok(SceneCatalogCache {
@@ -3676,6 +3677,10 @@ impl State {
     ) -> anyhow::Result<()> {
         if scene == NO_EFFECT {
             return self.device_end_effect(device).await;
+        }
+        // No longer offered as an effect, but automations may use it as one
+        if let Some(speed) = fan_speed_called(device, scene) {
+            return self.device_set_fan_speed(device, &speed).await;
         }
         self.forget_wide_segments(device).await;
         let path = self.send_scene(device, scene, music_color).await?;
@@ -4343,6 +4348,21 @@ fn enrich_scene_names(
             }
         })
         .collect()
+}
+
+/// Govee's name for the speed of a ceiling fan that `name` stands for. Govee
+/// lists the speeds among the effects of the fan's light, which they are not:
+/// the fan entity and the Fan Speed select set them.
+fn fan_speed_called(device: &Device, name: &str) -> Option<String> {
+    if !device.is_ceiling_fan() {
+        return None;
+    }
+    device
+        .http_device_info
+        .as_ref()?
+        .fan_speed_names()
+        .into_iter()
+        .find(|speed| speed.eq_ignore_ascii_case(name))
 }
 
 #[cfg(test)]
@@ -5879,6 +5899,33 @@ mod tests {
             ]),
             "remove empty entries/categories without losing names, order, grouping or media"
         );
+    }
+
+    #[test]
+    fn only_the_speeds_of_a_ceiling_fan_are_taken_for_speeds() {
+        let info: HttpDeviceInfo = crate::platform_api::from_json(include_str!(
+            "../../test-data/h1310_platform_metadata.json"
+        ))
+        .unwrap();
+        let mut fan = Device::new("H1310", "AA:BB");
+        assert_eq!(fan_speed_called(&fan, "Speed 1"), None, "nothing is listed");
+
+        fan.http_device_info = Some(info.clone());
+        assert_eq!(
+            fan_speed_called(&fan, "Speed 6").as_deref(),
+            Some("Speed 6")
+        );
+        assert_eq!(
+            fan_speed_called(&fan, "speed 1").as_deref(),
+            Some("Speed 1")
+        );
+        for effect in ["Aurora", "Speed 7"] {
+            assert_eq!(fan_speed_called(&fan, effect), None);
+        }
+
+        let mut lamp = Device::new("H6072", "AA:BB");
+        lamp.http_device_info = Some(info);
+        assert_eq!(fan_speed_called(&lamp, "Speed 1"), None);
     }
 
     fn undoc_scene(name: &str, code: u16) -> crate::undoc_api::LightEffectScene {

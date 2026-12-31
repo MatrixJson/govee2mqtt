@@ -414,9 +414,7 @@ pub async fn enumerate_entities_for_device(
                     }
                 }
 
-                // The speed of a ceiling fan, which its fan entity sets as well. It
-                // stays among the light's effects too, where automations may
-                // already use it.
+                // The speed of a ceiling fan, which its fan entity sets as well
                 DeviceCapabilityKind::Mode
                     if d.is_ceiling_fan() && cap.instance == FAN_SPEED_INSTANCE =>
                 {
