@@ -37,7 +37,20 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: ninety-fifth pre-release
+## Status: ninety-sixth pre-release
+
+On 2026-12-31, from Cweatherington's log (fleshinachair/govee2mqtt-revived#87) and
+jknysz's reports (#57, #93, #94): `State::switch_over_lan` goes on to the cloud when a
+lamp still says it is on after three times "off" over the LAN, and the web page shows
+what is on, what is missing and which white a light has. Neither was tried on a real
+light or phone. Open: whether the H70A1 follows the cloud. If it does, remember that
+such a lamp ignores the LAN, so that "off" does not take 5 seconds. Also open: the
+`Music:` effects of the H6076 over the LAN (#91). Its style numbers are known now, but
+the lamp drops off Wi-Fi when the Govee app sets music that way.
+
+---
+
+## Earlier status: ninety-fifth pre-release
 
 On 2026-12-30, from jknysz's reports (fleshinachair/govee2mqtt-revived#57, #91, #92
 and #93) and two pull requests by brianegge (#89, #90): a list instead of the table on

@@ -1,5 +1,15 @@
 # Changelog
 
+## Ninety-sixth pre-release
+
+- A light that ignores "off" over the LAN is switched off through your Govee account or API key
+- Web page: the tile beside a name is filled when the device is on and an outline when it is off, for plugs too
+- Web page: Color shows the white when the light is on white
+- Web page: a device that went silent reads "Last seen", and its icon is dimmed
+- Web page: Bluetooth-only devices of an unknown model have a Bluetooth icon
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Ninety-fifth pre-release
 
 - Web page: on phones and tablets your devices are a list that opens when tapped. Computers keep the table

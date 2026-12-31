@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): ninety-fifth pre-release
+# Govee to MQTT (Revived): ninety-sixth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -32,6 +32,24 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the ninety-fifth pre-release
+
+* **A light that ignores "off" over the LAN is switched off through Govee's cloud.**
+  Some lights answer over the LAN and do nothing they are told there. One that still
+  says it is on after three times "off" now gets it once more, through your Govee
+  account or API key. That takes about 5 seconds. "On" is never repeated this way, and
+  nothing changes for a light that does as it is told. From Cweatherington's log of an
+  H70A1 (#87); not tried on a real light yet.
+* **The web page shows what is on.** The tile beside a name is filled when the device
+  is on and an outline when it is off, for plugs too. It changes as soon as you tap it,
+  and so do the words. What cannot be switched has only an icon. Suggested by jknysz
+  (#93).
+* **Color on the web page follows the white.** With the light on white, it went on
+  showing an earlier colour. Found by jknysz (#94).
+* A device that went silent reads `Last seen: On` on the web page, and its icon is
+  dimmed (#57). A Bluetooth-only device of an unknown model has a Bluetooth icon
+  instead of a light bulb (#93). Both suggested by jknysz.
 
 ## New since the ninety-fourth pre-release
 

@@ -66,6 +66,14 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the ninety-sixth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A light with LAN control that does not switch off, with the account sign-in or an API key | Switch it off in Home Assistant and wait 15 seconds | Whether it goes off and stays off, and the lines about it in the log |
+| Any plug or light | Switch it with its tile on the web page | Whether you can see at once that it is on or off |
+| A light with colour and white | On the web page, pick a colour, then move the White slider | Whether Color follows |
+
 New in the ninety-fifth pre-release:
 
 | You have | Try | Tell us |
