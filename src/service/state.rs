@@ -1369,9 +1369,17 @@ impl State {
 
         log::info!("Using Platform API to set {device} fan to {name}");
         client.control_device(info, capability, value).await?;
-        self.device_mut(&device.sku, &device.id)
-            .await
-            .commanded_fan_speed = u8::try_from(value).ok();
+        if let Ok(speed) = u8::try_from(value) {
+            self.device_mut(&device.sku, &device.id)
+                .await
+                .note_fan_speed_request(speed);
+            crate::service::hass::recheck_request_later(
+                self.clone(),
+                device.id.clone(),
+                FAN_SPEED_INSTANCE.to_string(),
+                Device::is_fan_speed_request_overruled,
+            );
+        }
         self.notify_of_state_change(&device.id).await
     }
 

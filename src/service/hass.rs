@@ -1889,13 +1889,18 @@ struct IdAndInst {
 }
 
 /// A device that did not follow may have said so already, and say nothing more
-fn recheck_toggle_later(state: StateHandle, id: String, instance: String) {
+pub(crate) fn recheck_request_later(
+    state: StateHandle,
+    id: String,
+    instance: String,
+    is_overruled: impl Fn(&ServiceDevice) -> bool + Send + Sync + 'static,
+) {
     tokio::spawn(async move {
         tokio::time::sleep(crate::service::toggle_requests::RECHECK_AFTER).await;
         let overruled = state
             .device_by_id(&id)
             .await
-            .is_some_and(|device| device.is_toggle_request_overruled(&instance));
+            .is_some_and(|device| is_overruled(&device));
         if overruled {
             log::info!("{instance} of {id} did not follow the last command");
             if let Err(err) = state.notify_of_state_change(&id).await {
@@ -1918,13 +1923,46 @@ async fn publish_assumed_toggle_state(
         .device_mut(&device.sku, &device.id)
         .await
         .note_toggle_request(instance, on);
-    recheck_toggle_later(state.clone(), device.id.clone(), instance.to_string());
+    let toggle = instance.to_string();
+    recheck_request_later(
+        state.clone(),
+        device.id.clone(),
+        instance.to_string(),
+        move |device| device.is_toggle_request_overruled(&toggle),
+    );
     if let Some(hass) = state.get_hass_client().await {
         hass.publish(
             switch_instance_state_topic(device, instance),
             if on { "ON" } else { "OFF" },
         )
         .await?;
+    }
+    Ok(())
+}
+
+/// Switches something that only the Platform API can, and shows the result
+pub(crate) async fn set_platform_toggle(
+    state: &StateHandle,
+    device: &ServiceDevice,
+    instance: &str,
+    on: bool,
+) -> anyhow::Result<()> {
+    let client = state.get_platform_client().await.with_context(|| {
+        format!("Unable to set {instance} of {device} to {on} without a Govee API key")
+    })?;
+    let info = device.http_device_info.as_ref().with_context(|| {
+        format!("No platform state available to set {device} {instance} to {on}")
+    })?;
+
+    client.set_toggle_state(info, instance, on).await?;
+    state
+        .device_mut(&device.sku, &device.id)
+        .await
+        .assume_ceiling_fan_toggle(instance, on);
+    publish_assumed_toggle_state(state, device, instance, on).await?;
+    if device.is_ceiling_fan() {
+        // The switch and the fan entity show the same thing
+        state.notify_of_state_change(&device.id).await?;
     }
     Ok(())
 }
@@ -1981,19 +2019,8 @@ pub(crate) async fn apply_switch_command(
         // Platform-API capability, so it must not fall through to set_toggle_state.
         state.device_set_video_mode(&device, on).await?;
         publish_assumed_toggle_state(state, &device, instance, on).await?;
-    } else if let Some(client) = state.get_platform_client().await {
-        if let Some(http_dev) = &device.http_device_info {
-            client.set_toggle_state(http_dev, instance, on).await?;
-            state
-                .device_mut(&device.sku, &device.id)
-                .await
-                .assume_ceiling_fan_toggle(instance, on);
-            publish_assumed_toggle_state(state, &device, instance, on).await?;
-        } else {
-            anyhow::bail!("No platform state available to set {id} {instance} to {on}");
-        }
     } else {
-        anyhow::bail!("Unsupported command '{command}' for {id} {instance}");
+        set_platform_toggle(state, &device, instance, on).await?;
     }
 
     Ok(())

@@ -2,6 +2,7 @@ use crate::frame_switches::frame_switches;
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::binary_sensor::{KettleOnBase, KettleOutOfWater, LeakSensor, TankEmpty};
 use crate::hass_mqtt::button::ButtonConfig;
+use crate::hass_mqtt::ceiling_fan::CeilingFan;
 use crate::hass_mqtt::climate::{TargetTemperatureEntity, AUTO_STOP_FIELD};
 use crate::hass_mqtt::event::{reads_probes, EventConfig};
 use crate::hass_mqtt::fan::Fan;
@@ -221,7 +222,10 @@ pub async fn enumerate_entities_for_device(
     // A fan or purifier gets a native `fan.*` entity. Additive: the switch,
     // work-mode buttons and select all still appear, because users automate
     // against them today (upstream wez/govee2mqtt#283).
-    if matches!(d.device_type(), DeviceType::Fan | DeviceType::AirPurifier) {
+    // Govee lists a ceiling fan as a light, so its type says nothing.
+    if let Some(fan) = CeilingFan::new(d, state)? {
+        entities.add(fan);
+    } else if matches!(d.device_type(), DeviceType::Fan | DeviceType::AirPurifier) {
         if let Some(fan) = Fan::new(d, state).await? {
             entities.add(fan);
         }
@@ -410,8 +414,9 @@ pub async fn enumerate_entities_for_device(
                     }
                 }
 
-                // The speed of a ceiling fan. It stays among the light's
-                // effects as well, where automations may already use it.
+                // The speed of a ceiling fan, which its fan entity sets as well. It
+                // stays among the light's effects too, where automations may
+                // already use it.
                 DeviceCapabilityKind::Mode
                     if d.is_ceiling_fan() && cap.instance == FAN_SPEED_INSTANCE =>
                 {
@@ -627,6 +632,28 @@ mod test {
             "the select keeps one fixed unique id: {:?}",
             entities.unique_ids()
         );
+    }
+
+    /// A ceiling fan, which Govee lists as a light, gains a fan entity and
+    /// keeps the switches and the select that automations may use
+    #[tokio::test]
+    async fn an_h1310_gains_a_fan_and_keeps_its_switches() {
+        let info: HttpDeviceInfo = crate::platform_api::from_json(include_str!(
+            "../../test-data/h1310_platform_metadata.json"
+        ))
+        .unwrap();
+        let device = device_with_capabilities("H1310", info.capabilities);
+        let entities = enumerate_for_device(&device).await;
+        let id = crate::service::hass::topic_safe_id(&device);
+        for name in ["fan", "fanToggle", "reverseAirflowToggle", "fanSpeedMode"] {
+            let wanted = format!("gv2mqtt-{id}-{name}");
+            let count = entities
+                .unique_ids()
+                .iter()
+                .filter(|unique_id| **unique_id == wanted)
+                .count();
+            assert_eq!(count, 1, "{wanted} in {:?}", entities.unique_ids());
+        }
     }
 
     /// Only the H6099 gains the screen sync select, with one fixed unique id
