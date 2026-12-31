@@ -1,3 +1,4 @@
+use crate::frame_switches::frame_switch;
 use crate::hass_mqtt::climate::mqtt_set_temperature;
 use crate::hass_mqtt::command_routes::{
     device_id_segment, is_segment_command, CommandTopic, AUTO_STOP_ROUTE,
@@ -21,12 +22,14 @@ use crate::hass_mqtt::light::{colour_without_effect, NO_EFFECT};
 use crate::hass_mqtt::number::mqtt_number_command;
 use crate::hass_mqtt::select::{mqtt_set_hdmi_source, mqtt_set_mode_scene};
 use crate::lan_api::{DeviceColor, StatusTimeout};
+use crate::light_bars::LightBar;
 use crate::opt_env_var;
 use crate::platform_api::{from_json, DeviceType};
 use crate::service::coordinator::Coordinator;
 use crate::service::device::{
     Device as ServiceDevice, DeviceState, EnergyCounterState, SegmentWake,
 };
+use crate::service::mqtt_connect::{connect_to_broker, BrokerConnect, ConnectTiming};
 use crate::service::platform_mqtt::{classify_ca, system_ca_location, CaLocation};
 use crate::service::quirks::Quirk;
 use crate::service::segment_batch::SegmentWish;
@@ -1383,7 +1386,8 @@ fn ramp_step_due(
 ///
 /// Runs in its own task and takes the device permit only for each step, so a
 /// long fade never delays other commands. Any later control request for the
-/// device ends it.
+/// device ends it, and so does switching the lamp off some other way: the next
+/// step would switch it on again.
 async fn ramp_brightness(
     state: StateHandle,
     device: ServiceDevice,
@@ -1400,6 +1404,13 @@ async fn ramp_brightness(
 
     let started = tokio::time::Instant::now();
     let mut last_sent = None;
+    // As read back after the command that started the fade. Not every lamp is
+    // woken by a brightness, and one that stays off gets the steps regardless.
+    let mut was_on = state
+        .device_by_id(&device.id)
+        .await
+        .and_then(|device| device.device_state())
+        .is_some_and(|shown| shown.on);
     let last_step = values.len().saturating_sub(1);
     for (index, (step, value)) in values.into_iter().enumerate() {
         if interval > Duration::ZERO {
@@ -1409,6 +1420,13 @@ async fn ramp_brightness(
         if state.control_generation(&device.id).await != generation {
             log::info!("Transition for {device} superseded by a newer command");
             return Ok(());
+        }
+        match state.is_lan_lamp_on(&device).await {
+            Some(false) if was_on => {
+                log::info!("{device} was switched off during its transition, which ends here");
+                return Ok(());
+            }
+            is_on => was_on |= is_on == Some(true),
         }
         let current = state.device_by_id(&device.id).await;
         last_sent = Some(tokio::time::Instant::now());
@@ -1475,7 +1493,7 @@ fn wants_zone_status_refresh(device: &ServiceDevice) -> bool {
 
 /// Applies the command. Returns the device when a command other than `OFF`
 /// went through, which is the one whose result may need a status request.
-async fn apply_light_command(
+pub(crate) async fn apply_light_command(
     payload: &str,
     id: &str,
     state: &StateHandle,
@@ -1773,7 +1791,8 @@ async fn mqtt_light_segment_command(
         }
         let rgb = device.segment_color_to_send(segment, wants_on, named_color);
         let sets_brightness = wants_on && command.brightness.is_some();
-        if (rgb.is_some() || sets_brightness) && device.batches_segments() {
+        let is_batched = device.batches_segments() || device.needs_wide_mask(segment);
+        if (rgb.is_some() || sets_brightness) && is_batched {
             log::info!("Command for {device} segment {segment}: {payload}");
             let wish = SegmentWish {
                 segment,
@@ -1958,10 +1977,19 @@ async fn mqtt_switch_command(
     Params(IdAndInst { id, instance }): Params<IdAndInst>,
     State(state): State<StateHandle>,
 ) -> anyhow::Result<()> {
-    log::info!("{instance} for {id}: {command}");
-    let device = state.resolve_device_for_control(&id).await?;
+    apply_switch_command(&command, &id, &instance, &state).await
+}
 
-    let on = match command.as_str() {
+pub(crate) async fn apply_switch_command(
+    command: &str,
+    id: &str,
+    instance: &str,
+    state: &StateHandle,
+) -> anyhow::Result<()> {
+    log::info!("{instance} for {id}: {command}");
+    let device = state.resolve_device_for_control(id).await?;
+
+    let on = match command {
         "ON" | "on" => true,
         "OFF" | "off" => false,
         _ => anyhow::bail!("invalid {command} for {id}"),
@@ -1969,31 +1997,35 @@ async fn mqtt_switch_command(
 
     if instance == "powerSwitch" {
         state.device_power_on(&device, on).await?;
-    } else if matches!(
-        instance.as_str(),
-        "mainLightToggle" | "backgroundLightToggle"
-    ) || crate::ble::ZoneToggle::from_instance(&instance).is_some()
+    } else if matches!(instance, "mainLightToggle" | "backgroundLightToggle")
+        || crate::ble::ZoneToggle::from_instance(instance).is_some()
     {
         state
-            .device_set_element_toggle(&device, &instance, on)
+            .device_set_element_toggle(&device, instance, on)
             .await?;
-        publish_assumed_toggle_state(&state, &device, &instance, on).await?;
+        publish_assumed_toggle_state(state, &device, instance, on).await?;
     } else if instance == crate::ble::GRADIENT_TOGGLE_INSTANCE {
         state.device_set_gradient_toggle(&device, on).await?;
-        publish_assumed_toggle_state(&state, &device, &instance, on).await?;
+        publish_assumed_toggle_state(state, &device, instance, on).await?;
+    } else if let Some(bar) = LightBar::of_switch(&device.sku, instance) {
+        state.device_set_light_bar(&device, bar, on).await?;
+        publish_assumed_toggle_state(state, &device, instance, on).await?;
+    } else if let Some(switch) = frame_switch(&device.sku, instance) {
+        state.device_set_frame_switch(&device, switch, on).await?;
+        publish_assumed_toggle_state(state, &device, instance, on).await?;
     } else if instance == "buttonIndicator" {
         state.device_set_button_indicator(&device, on).await?;
-        publish_assumed_toggle_state(&state, &device, &instance, on).await?;
+        publish_assumed_toggle_state(state, &device, instance, on).await?;
     } else if instance == "motionMode" {
         state.device_set_motion_mode(&device, on).await?;
-        publish_assumed_toggle_state(&state, &device, &instance, on).await?;
+        publish_assumed_toggle_state(state, &device, instance, on).await?;
     } else if instance == "videoMode" {
         // Synthetic toggle (see CapabilitySwitch::video_mode); not a real
         // Platform-API capability, so it must not fall through to set_toggle_state.
         state.device_set_video_mode(&device, on).await?;
-        publish_assumed_toggle_state(&state, &device, &instance, on).await?;
+        publish_assumed_toggle_state(state, &device, instance, on).await?;
     } else {
-        set_platform_toggle(&state, &device, &instance, on).await?;
+        set_platform_toggle(state, &device, instance, on).await?;
     }
 
     Ok(())
@@ -2114,6 +2146,7 @@ async fn run_mqtt_loop(
     let mut disconnected_since: Option<tokio::time::Instant> = None;
 
     while let Some(event) = next_mqtt_event(&subscriber, disconnected_since).await? {
+        note_connection(&state, &event);
         match event {
             Event::Message(msg) => {
                 let router = router.clone();
@@ -2148,6 +2181,15 @@ async fn run_mqtt_loop(
     log::info!("subscriber.recv loop terminated");
 
     Ok(())
+}
+
+/// Keeps the health check up to date
+fn note_connection(state: &StateHandle, event: &Event) {
+    match event {
+        Event::Connected(status) => state.set_mqtt_connected(status.is_successful()),
+        Event::Disconnected(_) => state.set_mqtt_connected(false),
+        Event::Message(_) => {}
+    }
 }
 
 /// Waits for the next client event. While disconnected, fails if none
@@ -2203,12 +2245,6 @@ pub async fn spawn_hass_integration(
     state: StateHandle,
     args: &HassArguments,
 ) -> anyhow::Result<()> {
-    let client = Client::with_id(
-        // Some brokers reject a "/" in a client id
-        &format!("govee2mqtt-{}", uuid::Uuid::new_v4().simple()),
-        true,
-    )?;
-
     state.set_temperature_scale(args.temperature_scale()?).await;
 
     let mqtt_host = args.mqtt_host()?;
@@ -2216,64 +2252,37 @@ pub async fn spawn_hass_integration(
     let mqtt_password = args.mqtt_password()?;
     let mqtt_port = args.mqtt_port()?;
 
-    client.set_last_will(availability_topic(), "offline", QoS::AtMostOnce, false)?;
-
     if mqtt_username.is_some() != mqtt_password.is_some() {
         log::error!(
             "MQTT username and password either both need to be set, or both need to be unset"
         );
     }
-    client.set_username_and_password(mqtt_username.as_deref(), mqtt_password.as_deref())?;
 
-    if let Some(ca) = args.mqtt_tls_ca()? {
-        ca.configure(&client)?;
+    let tls_ca = args.mqtt_tls_ca()?;
+    if let Some(ca) = &tls_ca {
         log::info!("Using TLS for the mqtt broker, trusting {ca:?}");
     }
 
-    let mut connected = false;
-    for _ in 0..30 {
-        log::info!("Attempting connection to mqtt broker {mqtt_host}:{mqtt_port}...");
-        match tokio::time::timeout(
-            Duration::from_secs(125),
-            client.connect(
-                &mqtt_host,
-                mqtt_port.into(),
-                Duration::from_secs(120),
-                args.mqtt_bind_address.as_deref(),
-            ),
-        )
-        .await
-        {
-            Ok(Ok(status)) => {
-                log::info!("Connected to mqtt broker {mqtt_host}:{mqtt_port}, status={status}");
-                connected = true;
-                break;
-            }
-            Ok(Err(err)) => {
-                log::error!("Failed to connect to mqtt broker {mqtt_host}:{mqtt_port}: {err:#}");
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-            Err(_) => {
-                log::error!("Failed to connect to mqtt broker {mqtt_host}:{mqtt_port}: Tokio timeout reached");
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        }
-    }
-
-    anyhow::ensure!(
-        connected,
-        "Failed to connect to mqtt broker after several attempts"
-    );
-
-    let subscriber = client
-        .subscriber()
-        .context("the mqtt subscriber was already taken")?;
+    let (client, subscriber) = connect_to_broker(&BrokerConnect {
+        host: &mqtt_host,
+        port: mqtt_port,
+        username: mqtt_username.as_deref(),
+        password: mqtt_password.as_deref(),
+        tls_ca: tls_ca.as_ref(),
+        bind_address: args.mqtt_bind_address.as_deref(),
+        // Some brokers reject a "/" in a client id
+        client_id: &format!("govee2mqtt-{}", uuid::Uuid::new_v4().simple()),
+        will_topic: &availability_topic(),
+        timing: ConnectTiming::default(),
+    })
+    .await?;
 
     state
         .set_hass_client(HassClient {
             client: client.clone(),
         })
         .await;
+    state.set_mqtt_connected(true);
 
     let disco_prefix = args.hass_discovery_prefix()?;
     state.set_hass_disco_prefix(disco_prefix).await;
@@ -3926,6 +3935,20 @@ mod tests {
             .unwrap()
             .mode_change_count();
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn the_broker_connection_is_noted() {
+        use mosquitto_rs::{ConnectionStatus, ReasonCode};
+        let state: StateHandle = Arc::new(crate::service::state::State::new());
+        let after = |event: Event| {
+            note_connection(&state, &event);
+            state.is_mqtt_connected()
+        };
+        assert!(after(Event::Connected(ConnectionStatus(0))));
+        assert!(!after(Event::Disconnected(ReasonCode(7))));
+        assert!(!after(Event::Connected(ConnectionStatus(5))), "refused");
+        assert!(after(Event::Connected(ConnectionStatus(0))));
     }
 
     #[tokio::test]

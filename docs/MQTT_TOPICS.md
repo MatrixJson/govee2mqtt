@@ -96,5 +96,5 @@ arrive over a separate connection to Govee and need nothing from your broker.
 | `gv2mqtt/<id>/notify-motion-distance` | The H2800 mmWave radar sensing distance (`80cm` or `1.5m`) |
 | `gv2mqtt/<id>/notify-motion-timeout` | The H2800 mmWave radar delayed shut-off in seconds (`30` to `900`) |
 | `gv2mqtt/<id>/scene-catalog` | The scenes by category, as JSON. Retained |
-| `gv2mqtt/<id>/scene-applied` | `{"scene": "<name>", "via": "lan"}` or `{"scene": "<name>", "via": "platform"}`, sent once a scene has been applied. `lan` follows an answer from the light to a status query after the scene was sent; `platform`, Govee accepting the request. A light that does not answer gets no event. Not retained |
+| `gv2mqtt/<id>/scene-applied` | `{"scene": "<name>", "via": "lan"}`, or `"account"` or `"platform"` for `"lan"`, sent once a scene has been applied. `lan` follows an answer from the light to a status query after the scene was sent; `account`, the scene being sent through the Govee account, which gets no answer; `platform`, Govee accepting the request. A light that does not answer gets no event. Not retained |
 | `gv2mqtt/energy/<id>/counter` | The saved energy counter. Retained |

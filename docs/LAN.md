@@ -78,7 +78,9 @@ For those who want the full picture:
   about 2.5 seconds with the default retry schedule, or after a third of a
   second once the circuit breaker has suspended the device. It needs a Govee account
   or an API key, and the device still has to reach the internet. The steps of
-  a fade stay on the LAN, except the last one.
+  a fade stay on the LAN, except the last one. The cloud gets the command once:
+  `repeat_missed_commands` does not repeat it, as the device may have taken it
+  over the LAN already.
 - **Unacknowledged `ptReal` writes (e.g. H2800 zones, gradient, hardware and
   motion settings):** Govee's LAN protocol has no acknowledgement or readback
   for these `ptReal` registers. When written over LAN, the bridge records the
@@ -114,6 +116,18 @@ For those who want the full picture:
   80, then 100, then 80 again). The readback that follows the change corrects
   it. Govee's replies carry nothing that ties them to a request, so the bridge
   cannot tell such a late reply from a real change.
+
+### H6046 left and right bar
+
+With your Govee account signed in, the H6046 gets two switches, Left Bar and
+Right Bar. The commands go over the LAN; the account is needed because only the
+lamp's status report over AWS IoT says which bars are lit.
+
+- Colour, brightness and scenes belong to the lamp, so both bars share them. A bar
+  that is off stays off when they change.
+- Switching the light off and on again brings back both bars.
+- Switching one bar on while the light is off lights that bar alone. Switching off
+  the last lit bar switches the light off.
 
 ### H2800 zone lights
 

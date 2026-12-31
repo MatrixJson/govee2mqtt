@@ -11,6 +11,26 @@ There are three ways to configure Govee2MQTT, depending on how you installed it:
 If you installed Govee2MQTT as a **Home Assistant app**, use the **App Config** column.
 If you're running in **Docker**, use the **ENV** column.
 
+## Which setting do I need?
+
+In the Home Assistant app, turn on **Show unused optional configuration
+options** to see them all. The names are those of the **App Config** column.
+
+|Problem|Setting|
+|---|---|
+|A light does not react at times, or not at all|[`repeat_missed_commands`, `no_iot_control`](#lights-that-ignore-commands)|
+|Lights on your network are not found|[`broadcast_all`, `scan`](#lan-api-control)|
+|Lights are slow or drop out on a busy network|[`lan_query_attempts` and others](#polling-behavior-on-congested-networks)|
+|A light shows the wrong number of segments|[`segment_counts`](#wrong-number-of-segments)|
+|Scenes are slow or fail|[`prefer_lan_scenes`](#scenes-over-the-lan-first), [`lan_scenes_only`](#scenes-over-the-lan-only)|
+|You want the scenes of another model|[`extra_scene_models`](#scenes-from-other-models)|
+|Google Home chokes on long effect lists|[`disable_effects`, `allowed_effects`](#effects-scenes)|
+|A light without power still looks available|[`offline_unavailable`, `lan_offline_unavailable`](#offline-devices)|
+|A light shows as off although its state is not known|[`show_unknown`](#unknown-states)|
+|Old devices or groups keep coming back|[`ignore_devices`](#ignoring-devices)|
+|Sensors update too slowly|[`sensor_poll_interval`](#sensor-reading-interval)|
+|Something else uses port 8056|[`http_port`](#http-configuration)|
+
 ## Govee Credentials
 
 Govee2MQTT can run without any Govee credentials, but it will only discover
@@ -224,7 +244,8 @@ in Home Assistant does not last.
 |`GOVEE_IGNORE_DEVICES=14092648,Old lamp`|`ignore_devices`|*(none)*|Device IDs, models or names, separated by commas, to leave out of Home Assistant|
 
 1. Add the device to the list. A model, such as `H6001`, ignores every device of
-   that model. IDs and names are shown on the bridge's web page and in its log.
+   that model. IDs and names are shown on the bridge's web page (tap an ID to see
+   all of it) and in its log.
 2. Restart the bridge.
 3. In Home Assistant, open **Settings → Devices & services → MQTT**, choose the
    device, and delete it. It stays deleted.
@@ -234,9 +255,32 @@ affected. Remove it from the list to bring it back.
 
 ## Lights that ignore commands
 
-Some older lights without LAN control accept commands sent over AWS IoT and do
-nothing. You can have chosen devices controlled through the Platform API
-instead, and keep your account for Tap-to-Run and room names.
+A light without LAN control gets its commands through your Govee account (AWS
+IoT). Some of them get lost, and some older lights accept them and do nothing.
+The log says so when it notices that a light often misses commands.
+
+|ENV|App Config|Default|Purpose|
+|---|----------|-------|-------|
+|`GOVEE_REPEAT_MISSED_COMMANDS=true`|`repeat_missed_commands`|*(off)*|Send a command again that a light did not answer, and use the API key for a light that goes on missing them|
+
+* A command is sent once more after 5 seconds. This is only done for a light that
+  has answered one before, as many never do.
+* Nothing is repeated that could switch a light on: "on" never is, and a colour or
+  brightness only while the light is on.
+* A light that does not follow three commands in a row is controlled with the API
+  key for the next 24 hours, which is slower. Then the account is tried again.
+  Without an API key it stays with the account.
+* Lights with LAN control are not affected. What they miss is always sent again. If
+  one still says it is on after three times "off", it is switched off through the
+  account or API key, where there is one.
+  One that gives no answer at all gets the command through the account or API key
+  instead, once.
+
+This is new, and few models have been tried. **Report a problem** on the web page
+lists how often each light answered (`account_answers`), which helps.
+
+If a light never reacts through the account, have it always controlled with the
+API key, and keep your account for Tap-to-Run and room names:
 
 |ENV|App Config|Default|Purpose|
 |---|----------|-------|-------|
@@ -344,8 +388,8 @@ down. Scenes that have no LAN form, such as DIY scenes, snapshots and the
 `Music:` effects, still go through the cloud, and so does any scene that the
 LAN cannot send. Off by default, as a few scenes do not play right over the LAN
 on every model; if one does not, switch this off. It also sends the built-in
-effects whose scene code is 0 over the LAN, such as Sunrise on an H6871. The H2800 always sends its
-scenes this way. From smint86's work on
+effects whose scene code is 0 over the LAN, such as Sunrise on an H6871. The
+H2800 and the H6076 always send their scenes this way. From smint86's work on
 [wez/govee2mqtt#754](https://github.com/wez/govee2mqtt/pull/754).
 
 ### Scenes over the LAN only
@@ -484,6 +528,9 @@ your network; set `http_addr` to `127.0.0.1` to close it.
 |---|---|----------|-------|-------|
 |`--http-addr`|`HTTP_ADDR`|`http_addr`|`0.0.0.0`|IP address the web page listens on. `127.0.0.1` limits it to the local machine; `::` listens on IPv6.|
 |`--http-port`|`HTTP_PORT`|`http_port`|`8056`|Port the web page listens on. **Open web UI** in the add-on does not depend on it.|
+
+`/api/health` on that port says whether the bridge works; see
+[the health check](DOCKER.md#health-check).
 
 ## Device Events
 

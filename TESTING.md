@@ -66,18 +66,85 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the ninety-sixth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A light with LAN control that does not switch off, with the account sign-in or an API key | Switch it off in Home Assistant and wait 15 seconds | Whether it goes off and stays off, and the lines about it in the log |
+| Any plug or light | Switch it with its tile on the web page | Whether you can see at once that it is on or off |
+| A light with colour and white | On the web page, pick a colour, then move the White slider | Whether Color follows |
+
+New in the ninety-fifth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A phone or tablet | Open the web page. Scroll with your finger on a slider, then open a light and move its sliders | Whether scrolling leaves the lights alone, whether the sliders still work, and which phone and browser |
+| An H6076 with LAN control | Pick a few scenes from Home Assistant, with `prefer_lan_scenes` off | Whether the lamp plays them |
+| An H61A2 with LAN control | Set the colour of single segments from Home Assistant | Whether the right part of the rope changes, how long your rope is, and whether you use an API key |
+| An H6046, with the account sign-in | Switch Left Bar and Right Bar on and off, from Home Assistant and in the Govee app | Whether the right bar follows, and whether the switches agree with the lamp |
+| Any device without power | Wait 16 minutes, then open the web page | Whether it says Missing |
+
+New in the ninety-fourth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| A light that turns on or off by itself | Look in the log for `not by this bridge` at that time | The line, and what was going on: the TV, a schedule, the Govee app |
+| Any light | Switch it from Home Assistant, a group and a Tap-to-Run shortcut | Whether the log wrongly says that it was not this bridge |
+| A light with LAN control | Start a slow fade from Home Assistant, and switch the light off in the Govee app halfway | Whether it stays off |
+
+New in the ninety-third pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| An H6602 sync box, or a light without LAN control, with an API key | With the light off, start an effect from Home Assistant. Then switch it off | Whether the effect is still named a minute later, and whether the light then shows off and stays off |
+
+New in the ninety-second pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| An H7145 humidifier, with the Govee account and an API key | Change something in the Govee app | Whether Home Assistant follows within 15 minutes |
+
+New in the ninety-first pre-release. For lights without LAN control, with your
+Govee account signed in:
+
+| You have | Try | Tell us |
+|---|---|---|
+| Any such light | Use it for a day, then open **Report a problem** on the web page | Its model and its `account_answers` |
+| One that does not react at times | Turn on **Repeat Missed Commands** and restart | Whether it still misses commands, and any log lines with `did not answer` or `did not follow` |
+
+New in the ninetieth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| Your own MQTT broker | Stop it, restart the bridge, and start the broker a minute later | Whether the bridge connects within a minute |
+| A light on the LAN that sometimes misses a colour | Change its colour a few times, also right after switching it on | Whether it still misses one. The log says `sending it again` when it was repeated |
+| An H60A6 with firmware 1.00.48 | Switch it off, and wait a minute | Whether it stays off, and Home Assistant shows it as off |
+| An H7038, H702B, H705D or another light with 17 to 32 segments, and your Govee account signed in | A colour for segments 16, 17 and the last one, then a brightness for one of them | Whether only that bulb changes |
+
+New in the eighty-ninth pre-release. All but the H7076 need your Govee account
+signed in; for the H7026, H6022 and H612F, LAN control will do as well:
+
+| You have | Try | Tell us |
+|---|---|---|
+| An H7105 or H7107 tower fan | Oscillation on and off, from Home Assistant and from the Govee app | Whether the fan follows, keeps its swing angle, and the switch follows the app |
+| H7026 string lights | A colour for bulb 17 and for bulb 30, then a brightness for one of them | Whether only that bulb changes |
+| An H6022 | `Music: Spectrum`, then `Music: Rolling` | Whether the lamp stays lit, and whether each is the one that the Govee app calls by that name |
+| An H612F | Each `Music:` effect | Whether the strip reacts to sound |
+| An H7076 | Segments 1 to 4 | Which part of the light each one is, and whether any part is missing |
+| An H7124 | The display light switch | Whether the display goes dark and comes back |
+
+New in the eighty-eighth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| The standalone Docker image | Run `docker ps` a few minutes after the start, then stop your MQTT broker for two minutes | Whether it says `healthy`, then `unhealthy`, then `healthy` again |
+
 New in the eighty-seventh pre-release:
 
 | You have | Try | Tell us |
 |---|---|---|
 | A device with switches besides Power Switch, such as a fan's oscillation | Switch one on and off in Home Assistant, then in the Govee app or on the device | Whether the switch stays where you put it, and follows a change made elsewhere |
 | A light that shows "off" while it is on | Check your automations, turn on **Show Unknown States** and restart | Whether it now shows two buttons, and whether they work |
-
-New in the eighty-sixth pre-release:
-
-| You have | Try | Tell us |
-|---|---|---|
-| An H60A1 with your Govee account signed in | Enable **Main Panel (experimental)** and **Ring (experimental)** on the lamp's page in Home Assistant. With the lamp on, switch each on and off, then both on | What the panel and the ring did each time, and whether both can be lit together |
 
 New in the eighty-fifth pre-release:
 

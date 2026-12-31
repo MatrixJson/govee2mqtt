@@ -1,3 +1,4 @@
+use crate::light_bars::LitBars;
 use crate::segment_frames;
 use anyhow::anyhow;
 use anyhow::Context;
@@ -351,12 +352,10 @@ impl PacketManager {
         // packet, sent over IoT ptReal, is the only way to control them.
         // The H1250 Ceiling Light Pro behaves the same and reports the same
         // `aa 30` status (fleshinachair/govee2mqtt-revived#16).
-        // The H60A1 is untried (fleshinachair/govee2mqtt-revived#51). Notes on
-        // Govee's app (github.com/ternarybits/govee-ble-local) put it in one
-        // family with these two. How it reports its parts is not clear from
-        // them, so its `aa 30` is not decoded.
+        // Not the H60A1: it belongs to the same family in Govee's app, but
+        // ignored this packet (fleshinachair/govee2mqtt-revived#51).
         all_codecs.push(packet!(
-            &["H1270", "H1250", "H60A1"],
+            &["H1270", "H1250"],
             SetElementToggle,
             SetElementToggle,
             0x33,
@@ -448,6 +447,36 @@ impl PacketManager {
                         pillar: flags & FLOOR_LAMP_PILLAR_BIT != 0,
                     },
                 ))
+            },
+        ));
+
+        // Which bars of a pair are lit, see `light_bars`
+        all_codecs.push(PacketCodec::new(
+            crate::light_bars::LIGHT_BAR_SKUS,
+            |_: &LitBars| anyhow::bail!("LitBars is a device report; see LitBars::command"),
+            |data| {
+                let [0xaa, 0x33, bits, ..] = data else {
+                    anyhow::bail!("not an aa 33 report for LitBars");
+                };
+                Ok(GoveeBlePacket::NotifyLitBars(LitBars::from_bits(*bits)))
+            },
+        ));
+
+        // The tower fans that take their oscillation through the Govee account
+        // alone, see `frame_switches`
+        all_codecs.push(PacketCodec::new(
+            crate::frame_switches::OSCILLATING_FANS,
+            |_: &NotifyOscillation| {
+                anyhow::bail!("NotifyOscillation is a device report; no encoder")
+            },
+            |data| {
+                let [0xaa, 0x1d, on @ (0 | 1), a, b, c, d, ..] = data else {
+                    anyhow::bail!("not an aa 1d report for NotifyOscillation");
+                };
+                Ok(GoveeBlePacket::NotifyOscillation(NotifyOscillation {
+                    on: *on == 1,
+                    arc: [*a, *b, *c, *d],
+                }))
             },
         ));
 
@@ -649,42 +678,9 @@ impl PacketManager {
         // The H6079 sends the same pages, four of them for its 14 segments, with
         // `64 00 00 00` for a segment that is off
         // (fleshinachair/govee2mqtt-revived#70).
-        // The bridge never sends this frame, so there is no encoder.
-        all_codecs.push(PacketCodec::new(
-            &["H2800", "H6079"],
-            |_: &NotifySegmentColors| -> anyhow::Result<Vec<u8>> {
-                anyhow::bail!("NotifySegmentColors::encode is not implemented")
-            },
-            |data| {
-                if data.len() != 20 {
-                    anyhow::bail!("unexpected frame length for NotifySegmentColors");
-                }
-                let (checksum, body) = data
-                    .split_last()
-                    .ok_or_else(|| anyhow!("empty NotifySegmentColors frame"))?;
-                if calculate_checksum(body) != *checksum {
-                    anyhow::bail!("bad checksum for NotifySegmentColors");
-                }
-                let [0xaa, 0xa5, page @ 1..=5, colors @ ..] = body else {
-                    anyhow::bail!("unexpected bytes for NotifySegmentColors");
-                };
-                let mut segments = [SegmentColor::default(); 4];
-                for (slot, [brightness, r, g, b]) in
-                    segments.iter_mut().zip(colors.as_chunks::<4>().0)
-                {
-                    *slot = SegmentColor {
-                        brightness: *brightness,
-                        r: *r,
-                        g: *g,
-                        b: *b,
-                    };
-                }
-                Ok(GoveeBlePacket::NotifySegmentColors(NotifySegmentColors {
-                    page: *page,
-                    segments,
-                }))
-            },
-        ));
+        all_codecs.push(NotifySegmentColors::codec::<5>(&["H2800", "H6079"]));
+        // Eight pages for 30 bulbs (lasswellt/govee-homeassistant#208 and #310)
+        all_codecs.push(NotifySegmentColors::codec::<8>(&["H7026", "H7038"]));
 
         Self {
             codec_by_sku: Mutex::new(HashMap::new()),
@@ -1902,6 +1898,14 @@ pub fn settings_change_ack_readback_query(data: &[u8]) -> Option<Base64HexBytes>
     }
 }
 
+/// Whether a tower fan oscillates, and how far, as reported by `aa 1d`
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct NotifyOscillation {
+    pub on: bool,
+    /// What the bytes mean is not known. A fan is given its own ones back.
+    pub arc: [u8; 4],
+}
+
 /// The colour of one segment, as reported by `aa a5`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SegmentColor {
@@ -1909,6 +1913,20 @@ pub struct SegmentColor {
     pub r: u8,
     pub g: u8,
     pub b: u8,
+}
+
+impl SegmentColor {
+    /// The colour made darker by the brightness, for a segment that can be given
+    /// a colour alone. Only a brightness of zero makes it black.
+    pub fn dimmed(self) -> (u8, u8, u8) {
+        let percent = u32::from(self.brightness.min(100));
+        let dim = |channel: u8| {
+            let dimmed = (u32::from(channel) * percent + 50) / 100;
+            let least = u32::from(channel > 0 && percent > 0);
+            u8::try_from(dimmed.max(least)).unwrap_or(channel)
+        };
+        (dim(self.r), dim(self.g), dim(self.b))
+    }
 }
 
 /// One page of per-segment colours (`aa a5 <page> <4 x (brightness r g b)>`).
@@ -1921,6 +1939,47 @@ pub struct NotifySegmentColors {
 }
 
 impl NotifySegmentColors {
+    /// The codec for models that send up to `PAGES` pages. The bridge never
+    /// sends this frame, so there is no encoder.
+    fn codec<const PAGES: u8>(skus: &'static [&'static str]) -> PacketCodec {
+        PacketCodec::new(
+            skus,
+            |_: &Self| anyhow::bail!("NotifySegmentColors::encode is not implemented"),
+            |data| Self::decode(data, PAGES),
+        )
+    }
+
+    fn decode(data: &[u8], pages: u8) -> anyhow::Result<GoveeBlePacket> {
+        if data.len() != 20 {
+            anyhow::bail!("unexpected frame length for NotifySegmentColors");
+        }
+        let (checksum, body) = data
+            .split_last()
+            .ok_or_else(|| anyhow!("empty NotifySegmentColors frame"))?;
+        if calculate_checksum(body) != *checksum {
+            anyhow::bail!("bad checksum for NotifySegmentColors");
+        }
+        let [0xaa, 0xa5, page, colors @ ..] = body else {
+            anyhow::bail!("unexpected bytes for NotifySegmentColors");
+        };
+        if !(1..=pages).contains(page) {
+            anyhow::bail!("unexpected page {page} for NotifySegmentColors");
+        }
+        let mut segments = [SegmentColor::default(); 4];
+        for (slot, [brightness, r, g, b]) in segments.iter_mut().zip(colors.as_chunks::<4>().0) {
+            *slot = SegmentColor {
+                brightness: *brightness,
+                r: *r,
+                g: *g,
+                b: *b,
+            };
+        }
+        Ok(GoveeBlePacket::NotifySegmentColors(Self {
+            page: *page,
+            segments,
+        }))
+    }
+
     /// 0-based positions: page 1 holds 0..4, page 5 holds 16..20.
     /// Page 0 yields nothing (`checked_sub`, the fields are public).
     pub fn positions(&self) -> impl Iterator<Item = (u32, SegmentColor)> + '_ {
@@ -2219,6 +2278,8 @@ pub enum GoveeBlePacket {
     SetH2800RadarConfig(SetH2800RadarConfig),
     NotifyH2800RadarConfig(NotifyH2800RadarConfig),
     NotifySegmentColors(NotifySegmentColors),
+    NotifyOscillation(NotifyOscillation),
+    NotifyLitBars(LitBars),
     SetHumidifierNightlight(SetHumidifierNightlightParams),
     NotifyHumidifierMode(NotifyHumidifierMode),
     SetHumidifierMode(SetHumidifierMode),
@@ -2297,6 +2358,12 @@ impl Base64HexBytes {
     /// contents zeroed, so it says that the mode changed but not to what.
     pub fn is_mode_command(&self) -> bool {
         matches!(self.0 .0.as_slice(), [0x33, 0x05, ..])
+    }
+
+    /// Whether this is a `33 33` command, which lights some of the bars of a
+    /// lamp. It is pushed back with its contents zeroed too.
+    pub fn is_light_bar_command(&self) -> bool {
+        matches!(self.0 .0.as_slice(), [0x33, 0x33, ..])
     }
 
     pub fn encode_for_sku<T: 'static>(sku: &str, value: &T) -> anyhow::Result<Self> {
@@ -2503,6 +2570,29 @@ pub fn encode_segment_brightness(
     let [mask_lo, mask_hi] = build_segment_bitmask(segments)?;
     Ok(Base64HexBytes::with_bytes(
         segment_frames::brightness_frame(u16::from_le_bytes([mask_lo, mask_hi]).into(), brightness),
+    ))
+}
+
+/// The most segments that the 4-byte mask of [`encode_wide_segment_rgb`] names
+pub const WIDE_MASK_SEGMENTS: u32 = 32;
+
+/// A colour for any of the first 32 segments, 0-based. For segments that only
+/// this frame can name one by one, see `Quirk::wide_segments_from`.
+pub fn encode_wide_segment_rgb(
+    segments: &[u32],
+    (r, g, b): (u8, u8, u8),
+) -> anyhow::Result<Base64HexBytes> {
+    anyhow::ensure!(!segments.is_empty(), "at least one segment is required");
+    let mut mask = 0u32;
+    for &segment in segments {
+        anyhow::ensure!(
+            segment < WIDE_MASK_SEGMENTS,
+            "segment index {segment} out of range 0..{WIDE_MASK_SEGMENTS}"
+        );
+        mask |= 1 << segment;
+    }
+    Ok(Base64HexBytes::with_bytes(
+        segment_frames::wide_colour_frame(mask, [r, g, b]),
     ))
 }
 
@@ -2951,24 +3041,6 @@ mod test {
         };
         assert_eq!(encode(0, true), vec!["MzAAAQAAAAAAAAAAAAAAAAAAAAI="]);
         assert_eq!(encode(1, true), vec!["MzABAQAAAAAAAAAAAAAAAAAAAAM="]);
-
-        // The H60A1 is sent the same. What it reports is left alone.
-        assert_eq!(
-            Base64HexBytes::encode_for_sku(
-                "H60A1",
-                &SetElementToggle {
-                    element: 1,
-                    on: true
-                }
-            )
-            .unwrap()
-            .base64(),
-            encode(1, true)
-        );
-        assert!(matches!(
-            Base64HexBytes::with_bytes(vec![0xaa, 0x30, 0x01, 0x00]).decode_for_sku("H60A1"),
-            GoveeBlePacket::Generic(_)
-        ));
 
         // ...and the status reply the device sends back, main on / halo off.
         // with_bytes fills in the padding and checksum for us.
@@ -4828,6 +4900,15 @@ a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
                 GoveeBlePacket::Generic(_)
             ));
         }
+        // An H7026 has bulbs for eight pages
+        assert!(matches!(
+            page_frame(8).decode_for_sku("H7026"),
+            GoveeBlePacket::NotifySegmentColors(_)
+        ));
+        assert!(matches!(
+            page_frame(9).decode_for_sku("H7026"),
+            GoveeBlePacket::Generic(_)
+        ));
         // 19 bytes: no checksum byte
         assert!(matches!(
             Base64HexBytes(HexBytes(vec![

@@ -2,26 +2,32 @@ use crate::ble::{
     Base64HexBytes, SegmentRgbLayout, SetElementToggle, SetHumidifierMode,
     SetHumidifierNightlightParams,
 };
+use crate::frame_switches::FrameSwitch;
 use crate::hass_mqtt::light::{colour_without_effect, NO_EFFECT};
 use crate::lan_api::{
-    scene_effect_packets, Client as LanClient, DeviceColor, DeviceStatus as LanDeviceStatus,
-    LanDevice, StatusTimeout,
+    scene_effect_packets, Client as LanClient, DeviceColor, LanDevice, StatusTimeout,
 };
+use crate::light_bars::LightBar;
+use crate::music::{DirectStyle, StyleRoute, StyleShape};
 use crate::platform_api::{
     rate_limit_of, DeviceCapability, DeviceParameters, DeviceType, GoveeApiClient, HttpDeviceInfo,
     MusicModeSettings, FAN_SPEED_INSTANCE,
 };
 use crate::scene_speed::SceneSpeed;
+use crate::service::account_commands::{Due, ANSWER_DUE};
 use crate::service::account_login::AccountLogin;
-use crate::service::command_check::{Route, Setting};
+use crate::service::command_check::{Route, Setting, SETTLED_AFTER};
 use crate::service::coordinator::Coordinator;
 use crate::service::device::{lan_scenes_wanted, Device, GroupLight};
 use crate::service::hass::{topic_safe_id, HassClient};
-use crate::service::iot::IotClient;
+use crate::service::iot::{new_transaction, IotClient};
 use crate::service::iot_drops::{IotDrops, SUSPENDED_FOR};
+use crate::service::lamp_command::LampCommand;
 use crate::service::poll_backoff::PollBackoff;
+use crate::service::quirks::{known_wide_segments_from, restarts_on_lan_power};
 use crate::service::segment_batch::{
-    plan_requests, requests_for, Rgb, SegmentRequest, SegmentSetting, SegmentWish,
+    as_dimmed_colours, plan_requests, requests_for, Rgb, SegmentRequest, SegmentSetting,
+    SegmentWish,
 };
 use crate::service::segment_resend::MissedSegments;
 use crate::temperature::{TemperatureScale, TemperatureValue};
@@ -32,6 +38,7 @@ use serde_json::Value as JsonValue;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{
@@ -49,6 +56,8 @@ pub struct SceneCatalogCategory {
 pub struct SceneCatalogCache {
     /// Platform-capability fingerprint at fetch time. Used to detect when platform
     /// device metadata has arrived/changed so a cached catalog can be refreshed.
+    /// `None` too while one of Govee's scene lists is missing, so that it is asked
+    /// for again. The response cache keeps that to once in five minutes.
     pub platform_signature: Option<String>,
     pub categories: Vec<SceneCatalogCategory>,
 }
@@ -198,6 +207,8 @@ pub struct State {
     account_login: AccountLogin,
     iot_client: Mutex<Option<IotClient>>,
     hass_client: Mutex<Option<HassClient>>,
+    /// Whether the local MQTT broker can be reached
+    mqtt_connected: AtomicBool,
     hass_discovery_prefix: Mutex<String>,
     /// The devices that Home Assistant has been told about, each with whether
     /// the Platform API had described it by then.
@@ -395,6 +406,30 @@ impl State {
             .ok_or_else(|| anyhow::anyhow!("device '{label}' not found"))
     }
 
+    /// Waits until a new control request for the device may proceed
+    async fn begin_turn(&self, device: &Device) -> anyhow::Result<OwnedSemaphorePermit> {
+        let semaphore = self.semaphore_for_device(device).await;
+        let permit = semaphore.acquire_owned().await?;
+        if let Some(device) = self.devices_by_id.lock().await.get_mut(&device.id) {
+            device.account_commands.superseded();
+            device.outside_changes.commanded(chrono::Utc::now());
+        }
+        // Which lights are in a group is not known
+        if device.is_group() {
+            self.note_command_to_any_device().await;
+        }
+        Ok(permit)
+    }
+
+    /// The bridge has sent something that may change any of the devices, such
+    /// as a Tap-to-Run shortcut
+    pub async fn note_command_to_any_device(&self) {
+        let now = chrono::Utc::now();
+        for device in self.devices_by_id.lock().await.values_mut() {
+            device.outside_changes.commanded(now);
+        }
+    }
+
     /// Resolve a device based on its label.
     /// Assuming the device is found, returns a Coordinator, which is a
     /// struct that ensures that only one task at a time can be processing
@@ -410,8 +445,7 @@ impl State {
             .await
             .ok_or_else(|| anyhow::anyhow!("device '{label}' not found"))?;
         let generation = self.next_control_generation(&device.id).await;
-        let semaphore = self.semaphore_for_device(&device).await;
-        let permit = semaphore.acquire_owned().await?;
+        let permit = self.begin_turn(&device).await?;
         let (tx, rx) = tokio::sync::oneshot::channel();
 
         // Schedule a task that will poll the device a short
@@ -442,8 +476,7 @@ impl State {
             .await
             .ok_or_else(|| anyhow::anyhow!("device '{label}' not found"))?;
         let generation = self.next_control_generation(&device.id).await;
-        let semaphore = self.semaphore_for_device(&device).await;
-        let permit = semaphore.acquire_owned().await?;
+        let permit = self.begin_turn(&device).await?;
 
         Ok(Coordinator::new_without_poll(device, permit, generation))
     }
@@ -526,6 +559,15 @@ impl State {
         self.hass_client.lock().await.clone()
     }
 
+    pub fn set_mqtt_connected(&self, connected: bool) {
+        self.mqtt_connected.store(connected, Ordering::Relaxed);
+    }
+
+    /// Whether the connection to the local MQTT broker is up
+    pub fn is_mqtt_connected(&self) -> bool {
+        self.mqtt_connected.load(Ordering::Relaxed)
+    }
+
     pub async fn set_iot_client(&self, client: IotClient) {
         self.iot_client.lock().await.replace(client);
     }
@@ -577,6 +619,18 @@ impl State {
             return None;
         }
         Some(iot)
+    }
+
+    /// The same for the power, brightness and colour of a light. There is also
+    /// none for one that goes on missing what is sent this way.
+    async fn iot_for_light(&self, device: &Device) -> Option<IotClient> {
+        if device.uses_api_key_for_now()
+            && device.http_device_info.is_some()
+            && self.get_platform_client().await.is_some()
+        {
+            return None;
+        }
+        self.iot_for_command(device).await
     }
 
     /// Returns what we need to talk to the device via IoT,
@@ -747,6 +801,34 @@ impl State {
             .context("iot.request_status_update(tank water)")
     }
 
+    /// Ask a light which scene it is playing. A scene picked in the Govee app
+    /// can reach the light over Bluetooth, which nothing announces, and the
+    /// Platform API does not report it. This is a read over the account's
+    /// connection, so it does not use up the Platform API's request limit.
+    pub async fn poll_scene(self: &Arc<Self>, device: &Device) -> anyhow::Result<()> {
+        if !device.scene_poll_due() {
+            return Ok(());
+        }
+        let Some((iot, entry)) = self.iot_device(device).await else {
+            return Ok(());
+        };
+        {
+            let mut drops = self.iot_drops();
+            let now = Instant::now();
+            if drops.is_suspended(&device.id, now) || drops.is_deferred(&device.id, now) {
+                return Ok(());
+            }
+            drops.asked(&device.id, now);
+        }
+        log::trace!("asking {device} for its scene over IoT");
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .set_last_scene_poll();
+        iot.request_status_update(entry)
+            .await
+            .context("iot.request_status_update(scene)")
+    }
+
     /// Ask a ceiling fan for the status report that says what its fan and
     /// lights are doing
     pub async fn poll_ceiling_fan(self: &Arc<Self>, device: &Device) -> anyhow::Result<()> {
@@ -879,109 +961,98 @@ impl State {
         Ok(false)
     }
 
-    async fn poll_lan_api<F: Fn(&LanDeviceStatus) -> bool>(
+    /// Sends a command over the LAN and waits until the lamp's status agrees,
+    /// see `confirm_lan_command`
+    async fn send_lan_command(
         self: &Arc<Self>,
         device: &LanDevice,
-        acceptor: F,
-    ) -> anyhow::Result<()> {
-        self.poll_lan_api_resending(device, None, acceptor).await
+        command: LampCommand,
+    ) -> anyhow::Result<bool> {
+        command.send_over_lan(device).await?;
+        self.confirm_lan_command(device, command).await
     }
 
-    /// Switches a lamp on or off over LAN and waits until its status agrees,
-    /// sending again while it does not: a lost packet would leave it as it was
-    async fn send_lan_power(self: &Arc<Self>, device: &LanDevice, on: bool) -> anyhow::Result<()> {
-        device.send_turn(on).await?;
-        self.poll_lan_api_resending(device, Some(on), |status| status.on == on)
+    /// Waits until the lamp's status agrees with `command`, which was just
+    /// sent. While it does not, the command goes out again: a lost packet
+    /// would leave the lamp as it was. Returns whether it agreed in time.
+    async fn confirm_lan_command(
+        self: &Arc<Self>,
+        device: &LanDevice,
+        command: LampCommand,
+    ) -> anyhow::Result<bool> {
+        self.await_lan_status(device, command, command.lan_sends())
             .await
     }
 
-    /// Waits for a status that `acceptor` takes. With `turn`, the power
-    /// command was just sent and is repeated while the status disagrees
-    async fn poll_lan_api_resending<F: Fn(&LanDeviceStatus) -> bool>(
+    /// `sends` is how often the command may go out over the LAN in all, the one
+    /// that was just sent included
+    async fn await_lan_status(
         self: &Arc<Self>,
         device: &LanDevice,
-        turn: Option<bool>,
-        acceptor: F,
-    ) -> anyhow::Result<()> {
-        match self.get_lan_client().await {
-            Some(client) => {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                let mut sends = 1;
-                let mut sent = Instant::now();
-                // A device known to be silent gets one short chance to answer
-                // when the cloud can take the command instead
-                let mut hurry = client.has_gone_silent(device)
-                    && match self.device_by_id(&device.device).await {
-                        Some(device) => self.cloud_reaches(&device).await,
-                        None => false,
-                    };
-                while Instant::now() <= deadline {
-                    let status = if std::mem::take(&mut hurry) {
-                        client.query_status_once(device).await?
-                    } else {
-                        client.query_status(device).await?
-                    };
-                    let accepted = (acceptor)(&status);
-                    self.device_mut(&device.sku, &device.device)
-                        .await
-                        .set_lan_device_status(status);
-                    if accepted {
-                        break;
-                    }
-                    if let Some(on) = turn {
-                        if power_resend_due(sends, sent.elapsed()) {
-                            log::info!("{device:?} has not taken the power command; sending again");
-                            device.send_turn(on).await?;
-                            sends += 1;
-                            sent = Instant::now();
-                        }
-                    }
-                    sleep(Duration::from_millis(100)).await;
-                }
-                self.notify_of_state_change(&device.device).await?;
-                Ok(())
+        command: LampCommand,
+        sends: u32,
+    ) -> anyhow::Result<bool> {
+        let Some(client) = self.get_lan_client().await else {
+            anyhow::bail!("LAN control unavailable: no LAN client connected");
+        };
+        // A device known to be silent gets one short chance to answer when the
+        // cloud can take the command instead
+        let mut hurry = client.has_gone_silent(device)
+            && match self.device_by_id(&device.device).await {
+                Some(device) => self.has_cloud_route(&device).await,
+                None => false,
+            };
+        let first_sent = Instant::now();
+        let deadline = first_sent + Duration::from_secs(5);
+        let mut sends_left = sends.saturating_sub(1);
+        let mut sent = first_sent;
+        let mut is_confirmed = false;
+        while Instant::now() <= deadline {
+            let status = if std::mem::take(&mut hurry) {
+                client.query_status_once(device).await?
+            } else {
+                client.query_status(device).await?
+            };
+            is_confirmed = command.is_confirmed_by(&status, first_sent.elapsed());
+            let is_due = sends_left > 0 && command.lan_resend_due(sent.elapsed(), status.on);
+            self.device_mut(&device.sku, &device.device)
+                .await
+                .set_lan_device_status(status);
+            if is_confirmed {
+                break;
             }
-            None => anyhow::bail!("LAN control unavailable: no LAN client connected"),
+            if is_due {
+                log::info!("{device:?} has not taken {command:?}; sending it again");
+                command.send_over_lan(device).await?;
+                sends_left -= 1;
+                sent = Instant::now();
+            }
+            sleep(Duration::from_millis(100)).await;
         }
+        self.notify_of_state_change(&device.device).await?;
+        Ok(is_confirmed)
     }
 
-    /// What becomes of a command after it went over the LAN. `Ok(true)` means
-    /// that it is done. `Ok(false)` means that the device gave no answer and
-    /// the caller is to send the same command through the cloud. Any other
+    /// A LAN command failed with `err`. Returns `Ok` if the caller is to send
+    /// it through the cloud, because the device gave no answer. Any other
     /// failure, or silence with no cloud to turn to, is returned as it is.
     ///
-    /// Sending twice does no harm: a device that took the command and lost
-    /// only the answer is told the same thing again.
-    async fn settle_lan_command<F>(
+    /// The device may have taken the command and lost only the answer. That is
+    /// why the cloud gets it once, and it is not repeated there.
+    async fn turn_to_cloud(
         self: &Arc<Self>,
         device: &Device,
         lan_device: &LanDevice,
-        result: anyhow::Result<()>,
-        acceptor: F,
-    ) -> anyhow::Result<bool>
-    where
-        F: Fn(&LanDeviceStatus) -> bool + Send + Sync + 'static,
-    {
-        let err = match result {
-            Ok(()) => return Ok(true),
-            Err(err) => err,
-        };
-        if !is_lan_silence(&err) || !self.cloud_reaches(device).await {
+        command: LampCommand,
+        err: anyhow::Error,
+    ) -> anyhow::Result<()> {
+        if !is_lan_silence(&err) || !self.has_cloud_route(device).await {
             return Err(err);
         }
         log::warn!("{device} gave no answer over the LAN ({err:#}). Trying the cloud instead");
-        self.confirm_cloud_backup_later(device, lan_device, acceptor)
+        self.confirm_cloud_backup_later(device, lan_device, command)
             .await;
-        Ok(false)
-    }
-
-    /// Whether a light command for this device can go through AWS IoT or the
-    /// Platform API right now
-    async fn cloud_reaches(&self, device: &Device) -> bool {
-        if device.http_device_info.is_some() && self.get_platform_client().await.is_some() {
-            return true;
-        }
-        device.iot_api_supported() && self.iot_device(device).await.is_some()
+        Ok(())
     }
 
     /// Asks the device over the LAN, in the background, what became of a
@@ -989,14 +1060,12 @@ impl State {
     /// does not wait for the next regular poll to show it. The cloud takes a
     /// few seconds, so a status that still disagrees is reported only at the
     /// end. A newer command ends this.
-    async fn confirm_cloud_backup_later<F>(
+    async fn confirm_cloud_backup_later(
         self: &Arc<Self>,
         device: &Device,
         lan_device: &LanDevice,
-        acceptor: F,
-    ) where
-        F: Fn(&LanDeviceStatus) -> bool + Send + Sync + 'static,
-    {
+        command: LampCommand,
+    ) {
         let Some(client) = self.get_lan_client().await else {
             return;
         };
@@ -1005,6 +1074,7 @@ impl State {
         let device = device.clone();
         let lan_device = lan_device.clone();
         tokio::spawn(async move {
+            let sent = Instant::now();
             let mut last = None;
             for delay in CLOUD_BACKUP_CHECKS {
                 sleep(delay).await;
@@ -1013,9 +1083,9 @@ impl State {
                     return;
                 }
                 if let Ok(status) = answer {
-                    let accepted = acceptor(&status);
+                    let is_confirmed = command.is_confirmed_by(&status, sent.elapsed());
                     last = Some(status);
-                    if accepted {
+                    if is_confirmed {
                         break;
                     }
                 }
@@ -1051,10 +1121,216 @@ impl State {
         anyhow::bail!("Unable to use Platform API to control {device}");
     }
 
+    /// Sends a command for a whole light, with its brightness in percent,
+    /// through the Govee account, and sees what comes of it. With `is_repeat`
+    /// the light has been sent it before, so it is not sent again after this.
+    async fn send_account_command(
+        self: &Arc<Self>,
+        iot: &IotClient,
+        device: &Device,
+        entry: &DeviceEntry,
+        command: LampCommand,
+        is_repeat: bool,
+    ) -> anyhow::Result<()> {
+        let to_send = match command {
+            LampCommand::Brightness(percent) => {
+                LampCommand::Brightness(device.iot_brightness_to_send(percent))
+            }
+            other => other,
+        };
+        let transaction = new_transaction();
+        let is_light = device.device_type() == DeviceType::Light;
+        if is_light {
+            // Before it is sent, as the answer may be quick
+            self.device_mut(&device.sku, &device.id)
+                .await
+                .account_commands
+                .sent(&device.id, command, transaction.clone(), is_repeat);
+        }
+        let sent = iot.send_lamp_command(entry, to_send, &transaction).await;
+        if sent.is_err() {
+            self.device_mut(&device.sku, &device.id)
+                .await
+                .account_commands
+                .forget(&transaction);
+            return sent;
+        }
+        if let Some(setting) = command.checked_setting() {
+            self.note_command(device, Route::Iot, setting).await;
+        }
+        if is_light {
+            self.follow_account_command(device.id.clone(), transaction);
+        }
+        Ok(())
+    }
+
+    /// Counts whether the light answers the command, in the background. With
+    /// `GOVEE_REPEAT_MISSED_COMMANDS` it also does something about it if not.
+    fn follow_account_command(self: &Arc<Self>, id: String, transaction: String) {
+        let state = self.clone();
+        tokio::spawn(async move {
+            sleep(ANSWER_DUE).await;
+            match state.settle_account_command(&id, &transaction).await {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(err) => {
+                    log::warn!("Sending what {id} did not answer: {err:#}");
+                    return;
+                }
+            }
+            // It would otherwise say within the next quarter of an hour
+            // whether it did as it was told
+            sleep(SETTLED_AFTER.saturating_sub(ANSWER_DUE) + Duration::from_secs(1)).await;
+            if let Some(device) = state.device_by_id(&id).await {
+                if device.command_checks.awaits_account_report() {
+                    if let Err(err) = state.poll_iot_api(&device).await {
+                        log::warn!("Asking {device} what it shows: {err:#}");
+                    }
+                }
+            }
+        });
+    }
+
+    /// The answer to a command is due. Returns whether the light should be
+    /// asked what it shows, because it said nothing.
+    async fn settle_account_command(
+        self: &Arc<Self>,
+        id: &str,
+        transaction: &str,
+    ) -> anyhow::Result<bool> {
+        let Some(device) = self.device_by_id(id).await else {
+            return Ok(false);
+        };
+        let is_on = |device: &Device| device.device_state().is_some_and(|state| state.on);
+        // Taking a turn is only needed to send something. A newer request that
+        // is ahead in line then settles the matter.
+        let permit = if device
+            .account_commands
+            .may_repeat(transaction, is_on(&device))
+        {
+            Some(self.acquire_device_update_permit(&device).await?)
+        } else {
+            None
+        };
+        let (due, device) = {
+            let mut device = self.device_mut(&device.sku, id).await;
+            let lamp_is_on = is_on(&device);
+            let due = device
+                .account_commands
+                .answer_is_due(transaction, lamp_is_on);
+            (due, device.clone())
+        };
+        let command = match due {
+            Due::Settled => return Ok(false),
+            Due::Repeat(command) if permit.is_some() => command,
+            Due::Repeat(_) | Due::Unanswered => {
+                return Ok(device.account_commands.repeats_missed());
+            }
+        };
+        if let Some(iot) = self.iot_for_light(&device).await {
+            if let Some(info) = &device.undoc_device_info {
+                log::info!(
+                    "{device} did not answer the command for {command}; \
+                     sending it once more through the Govee account"
+                );
+                self.send_account_command(&iot, &device, &info.entry, command, true)
+                    .await?;
+            }
+        }
+        Ok(false)
+    }
+
     async fn note_command(&self, device: &Device, route: Route, setting: Setting) {
         self.device_mut(&device.sku, &device.id)
             .await
             .note_command(route, setting);
+    }
+
+    /// The lamp to switch over the LAN. `None` for one that such a command
+    /// restarts, if there is another way to switch it.
+    async fn lan_for_power<'a>(&self, device: &'a Device) -> Option<&'a LanDevice> {
+        let lan_dev = device.lan_device.as_ref()?;
+        if !restarts_on_lan_power(&lan_dev.sku, &lan_dev.wifi_version_soft) {
+            return Some(lan_dev);
+        }
+        if !self.has_cloud_route(device).await {
+            log::warn!(
+                "Switching {device} over the LAN restarts it with firmware {:?}. Sign in to \
+                 the Govee account or give an API key to avoid that",
+                lan_dev.wifi_version_soft
+            );
+            return Some(lan_dev);
+        }
+        None
+    }
+
+    /// Whether the Govee account or the API key can carry a power command
+    async fn has_cloud_route(&self, device: &Device) -> bool {
+        let through_account = device.iot_api_supported() && self.iot_device(device).await.is_some();
+        through_account
+            || (device.http_device_info.is_some() && self.get_platform_client().await.is_some())
+    }
+
+    /// Switches a lamp over the LAN. Returns whether the cloud is to do it next.
+    ///
+    /// Some lamps answer over the LAN and ignore what they are told there
+    /// (fleshinachair/govee2mqtt-revived#87). One that still says it is on after
+    /// every "off" is to be switched off through the cloud as well. Not so for
+    /// "on": by then somebody may have switched the lamp off by hand.
+    async fn switch_over_lan(
+        self: &Arc<Self>,
+        device: &Device,
+        lan_dev: &LanDevice,
+        on: bool,
+    ) -> anyhow::Result<LanOutcome> {
+        self.note_command(device, Route::Lan, Setting::Power(on))
+            .await;
+        let command = LampCommand::Power(on);
+        let is_confirmed = match self.send_lan_command(lan_dev, command).await {
+            Ok(is_confirmed) => is_confirmed,
+            Err(err) => {
+                self.turn_to_cloud(device, lan_dev, command, err).await?;
+                return Ok(LanOutcome::Silent);
+            }
+        };
+        if is_confirmed || on || !self.has_cloud_route(device).await {
+            return Ok(LanOutcome::Done);
+        }
+        self.device_mut(&device.sku, &device.id)
+            .await
+            .command_checks
+            .lan_power_was_ignored();
+        log::warn!(
+            "{device} still says it is on after \"off\" went to it {} times over the LAN. \
+             Switching it off through Govee's cloud",
+            command.lan_sends()
+        );
+        Ok(LanOutcome::Ignored)
+    }
+
+    /// Asks a lamp on the LAN whether it is on. `None` if it does not say.
+    pub async fn is_lan_lamp_on(self: &Arc<Self>, device: &Device) -> Option<bool> {
+        let lan_dev = device.lan_device.as_ref()?;
+        let client = self.get_lan_client().await?;
+        let status = client.query_status_respecting_breaker(lan_dev).await.ok()?;
+        let is_on = status.on;
+        self.device_mut(&lan_dev.sku, &lan_dev.device)
+            .await
+            .set_lan_device_status(status);
+        if let Err(err) = self.notify_of_state_change(&lan_dev.device).await {
+            log::warn!("Unable to report the status of {device}: {err:#}");
+        }
+        Some(is_on)
+    }
+
+    /// Asks a lamp on the LAN that was switched another way what it shows now
+    async fn read_back_power(self: &Arc<Self>, device: &Device, on: bool) {
+        if let Some(lan_dev) = &device.lan_device {
+            let command = LampCommand::Power(on);
+            if let Err(err) = self.await_lan_status(lan_dev, command, 1).await {
+                log::warn!("While asking {device} for its status: {err:#}");
+            }
+        }
     }
 
     pub async fn device_light_power_on(
@@ -1078,26 +1354,26 @@ impl State {
                 )
             })?;
 
-        if let Some(lan_dev) = &device.lan_device {
+        let mut lan_was_silent = false;
+        if let Some(lan_dev) = self.lan_for_power(device).await {
             log::info!("Using LAN API to set {device} light power state");
-            self.note_command(device, Route::Lan, Setting::Power(on))
-                .await;
-            let result = self.send_lan_power(lan_dev, on).await;
-            if self
-                .settle_lan_command(device, lan_dev, result, move |status| status.on == on)
-                .await?
-            {
-                return Ok(());
+            match self.switch_over_lan(device, lan_dev, on).await? {
+                LanOutcome::Done => return Ok(()),
+                LanOutcome::Ignored => {}
+                LanOutcome::Silent => lan_was_silent = true,
             }
         }
 
         if device.iot_api_supported() {
-            if let Some(iot) = self.iot_for_command(device).await {
+            if let Some(iot) = self.iot_for_light(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} light power state");
-                    iot.set_power_state(&info.entry, on).await?;
-                    self.note_command(device, Route::Iot, Setting::Power(on))
-                        .await;
+                    let command = LampCommand::Power(on);
+                    self.send_account_command(&iot, device, &info.entry, command, lan_was_silent)
+                        .await?;
+                    if !lan_was_silent {
+                        self.read_back_power(device, on).await;
+                    }
                     return Ok(());
                 }
             }
@@ -1121,6 +1397,9 @@ impl State {
                 }
                 self.apply_platform_control_result(device, &result).await;
                 self.assume_group_power(device, on).await;
+                if !lan_was_silent {
+                    self.read_back_power(device, on).await;
+                }
                 return Ok(());
             }
         }
@@ -1197,26 +1476,26 @@ impl State {
         device: &Device,
         on: bool,
     ) -> anyhow::Result<()> {
-        if let Some(lan_dev) = &device.lan_device {
+        let mut lan_was_silent = false;
+        if let Some(lan_dev) = self.lan_for_power(device).await {
             log::info!("Using LAN API to set {device} power state");
-            self.note_command(device, Route::Lan, Setting::Power(on))
-                .await;
-            let result = self.send_lan_power(lan_dev, on).await;
-            if self
-                .settle_lan_command(device, lan_dev, result, move |status| status.on == on)
-                .await?
-            {
-                return Ok(());
+            match self.switch_over_lan(device, lan_dev, on).await? {
+                LanOutcome::Done => return Ok(()),
+                LanOutcome::Ignored => {}
+                LanOutcome::Silent => lan_was_silent = true,
             }
         }
 
         if device.iot_api_supported() {
-            if let Some(iot) = self.iot_for_command(device).await {
+            if let Some(iot) = self.iot_for_light(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} power state");
-                    iot.set_power_state(&info.entry, on).await?;
-                    self.note_command(device, Route::Iot, Setting::Power(on))
-                        .await;
+                    let command = LampCommand::Power(on);
+                    self.send_account_command(&iot, device, &info.entry, command, lan_was_silent)
+                        .await?;
+                    if !lan_was_silent {
+                        self.read_back_power(device, on).await;
+                    }
                     return Ok(());
                 }
             }
@@ -1230,6 +1509,9 @@ impl State {
                     .await;
                 self.apply_platform_control_result(device, &result).await;
                 self.assume_group_power(device, on).await;
+                if !lan_was_silent {
+                    self.read_back_power(device, on).await;
+                }
                 return Ok(());
             }
         }
@@ -1347,29 +1629,19 @@ impl State {
             return Ok(());
         }
 
+        let mut lan_was_silent = false;
         if let Some(lan_dev) = &device.lan_device {
             log::info!("Using LAN API to set {device} brightness");
             self.note_command(device, Route::Lan, Setting::Brightness(percent))
                 .await;
-            let result = async {
-                lan_dev.send_brightness(percent).await?;
-                let sent = Instant::now();
-                self.poll_lan_api(lan_dev, |status| {
-                    reads_back(status.brightness.into(), percent.into(), 1, sent.elapsed())
-                })
-                .await
-            }
-            .await;
-            if !cloud_backup {
-                return result;
-            }
-            if self
-                .settle_lan_command(device, lan_dev, result, move |status| {
-                    status.brightness.abs_diff(percent) <= 1
-                })
-                .await?
-            {
-                return Ok(());
+            let command = LampCommand::Brightness(percent);
+            match self.send_lan_command(lan_dev, command).await {
+                Ok(_) => return Ok(()),
+                Err(err) if !cloud_backup => return Err(err),
+                Err(err) => {
+                    self.turn_to_cloud(device, lan_dev, command, err).await?;
+                    lan_was_silent = true;
+                }
             }
         }
 
@@ -1377,13 +1649,12 @@ impl State {
             && device.http_device_info.is_some()
             && self.get_platform_client().await.is_some();
         if device.iot_api_supported() && !through_platform {
-            if let Some(iot) = self.iot_for_command(device).await {
+            if let Some(iot) = self.iot_for_light(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} brightness");
-                    let value = device.iot_brightness_to_send(percent);
-                    iot.set_brightness(&info.entry, value).await?;
-                    self.note_command(device, Route::Iot, Setting::Brightness(percent))
-                        .await;
+                    let command = LampCommand::Brightness(percent);
+                    self.send_account_command(&iot, device, &info.entry, command, lan_was_silent)
+                        .await?;
                     return Ok(());
                 }
             }
@@ -1408,11 +1679,14 @@ impl State {
         device: &Device,
         kelvin: u32,
     ) -> anyhow::Result<()> {
+        self.forget_wide_segments(device).await;
+        let mut lan_was_silent = false;
         if let Some(lan_dev) = &device.lan_device {
             log::info!("Using LAN API to set {device} color temperature");
-            let sending = lan_dev.send_color_temperature_kelvin(kelvin).await;
-            // Clear before polling: poll_lan_api emits the state notification, so the
-            // scene must already be cleared or HA briefly sees the new color + old scene.
+            let command = LampCommand::Kelvin(kelvin);
+            let sending = command.send_over_lan(lan_dev).await;
+            // Clear before confirming, which emits the state notification: the scene
+            // must already be cleared or HA briefly sees the new color + old scene.
             {
                 let mut canonical = self.device_mut(&device.sku, &device.id).await;
                 canonical.set_active_scene(None);
@@ -1425,30 +1699,24 @@ impl State {
                     canonical.set_lamp_part_state(slug, part_state);
                 }
             }
-            let result = async {
-                sending?;
-                let sent = Instant::now();
-                self.poll_lan_api(lan_dev, |status| {
-                    reads_back(status.color_temperature_kelvin, kelvin, 100, sent.elapsed())
-                })
-                .await
+            let confirmed = match sending {
+                Ok(()) => self.confirm_lan_command(lan_dev, command).await,
+                Err(err) => Err(err),
+            };
+            match confirmed {
+                Ok(_) => return Ok(()),
+                Err(err) => self.turn_to_cloud(device, lan_dev, command, err).await?,
             }
-            .await;
-            if self
-                .settle_lan_command(device, lan_dev, result, move |status| {
-                    status.color_temperature_kelvin.abs_diff(kelvin) <= 100
-                })
-                .await?
-            {
-                return Ok(());
-            }
+            lan_was_silent = true;
         }
 
         if device.iot_api_supported() {
-            if let Some(iot) = self.iot_for_command(device).await {
+            if let Some(iot) = self.iot_for_light(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} color temperature");
-                    iot.set_color_temperature(&info.entry, kelvin).await?;
+                    let command = LampCommand::Kelvin(kelvin);
+                    self.send_account_command(&iot, device, &info.entry, command, lan_was_silent)
+                        .await?;
                     self.device_mut(&device.sku, &device.id)
                         .await
                         .set_active_scene(None);
@@ -1574,6 +1842,72 @@ impl State {
         anyhow::bail!("Unable to set {instance} for {device}");
     }
 
+    /// Switches one bar of a pair of light bars. See `light_bars` for what the
+    /// lamp makes of it.
+    pub async fn device_set_light_bar(
+        self: &Arc<Self>,
+        device: &Device,
+        bar: LightBar,
+        on: bool,
+    ) -> anyhow::Result<()> {
+        let bars = device.lit_bars_after(bar, on);
+        if bars.is_dark() {
+            return self.device_power_on(device, false).await;
+        }
+        let what = format!("set {} to {on}", bar.instance());
+        self.send_pt_real_lan_or_iot(device, bars.command().base64(), &what)
+            .await?;
+        // After the bars: a lamp that is switched on first lights both
+        if !device.device_state().is_some_and(|state| state.on) {
+            self.device_power_on(device, true).await?;
+        }
+        Ok(())
+    }
+
+    /// Turns a switch on or off that the device takes as a frame of the Govee
+    /// app, through the Govee account
+    pub async fn device_set_frame_switch(
+        self: &Arc<Self>,
+        device: &Device,
+        switch: &FrameSwitch,
+        on: bool,
+    ) -> anyhow::Result<()> {
+        let instance = switch.instance;
+        if device.iot_control_allowed() {
+            if let Some((iot, entry)) = self.iot_device(device).await {
+                log::info!("Using IoT API to set {device} {instance} to {on}");
+                let frames = switch.frames(on, device.oscillation_arc());
+                iot.send_real(entry, frames.pt_real).await?;
+                if let Some(commands) = frames.multi_sync {
+                    if let Err(err) = iot.send_multi_sync(entry, commands).await {
+                        log::warn!("Repeating {instance} for {device}: {err:#}");
+                    }
+                }
+                return Ok(());
+            }
+        }
+
+        // What was always done, in case a firmware takes it
+        if switch.is_advertised {
+            if let Some(client) = self.get_platform_client().await {
+                if let Some(info) = &device.http_device_info {
+                    log::warn!(
+                        "Using Platform API to set {device} {instance} to {on}, which this \
+                         model is known to ignore. It works through the Govee account: \
+                         set the email and password of the account"
+                    );
+                    client.set_toggle_state(info, instance, on).await?;
+                    return Ok(());
+                }
+            }
+        }
+
+        anyhow::bail!(
+            "Unable to set {instance} for {device}: it needs the Govee account signed in \
+             and connected"
+        );
+    }
+
     /// Turn gradient blending (`gradientToggle`) on or off.
     ///
     /// Fixtures with `zone_toggles` and a registered `SetGradientToggle` codec
@@ -1656,6 +1990,34 @@ impl State {
         }
 
         anyhow::bail!("Unable to {label} for {device}: no LAN or IoT path available");
+    }
+
+    /// The other way round, for frames that were tried through the account and
+    /// not over the LAN. Says which way it went.
+    async fn send_pt_real_account_or_lan(
+        &self,
+        device: &Device,
+        commands: Vec<String>,
+        label: &str,
+    ) -> anyhow::Result<ScenePath> {
+        if device.iot_control_allowed() {
+            if let Some((iot, entry)) = self.iot_device(device).await {
+                log::info!("Using IoT API to {label} for {device}");
+                iot.send_real(entry, commands).await?;
+                return Ok(ScenePath::Account);
+            }
+        }
+
+        if let Some(lan_dev) = &device.lan_device {
+            log::info!("Using LAN API to {label} for {device}");
+            lan_dev.send_real(commands).await?;
+            return Ok(ScenePath::Lan);
+        }
+
+        anyhow::bail!(
+            "Unable to {label} for {device}: it needs the Govee account signed in and \
+             connected, or LAN control"
+        );
     }
 
     pub async fn device_set_power_memory(
@@ -1769,7 +2131,7 @@ impl State {
     ) -> anyhow::Result<bool> {
         if let (Some(lan_dev), Some(client)) = (&device.lan_device, self.get_lan_client().await) {
             // Post-command confirmation poll: intentionally uses ungated
-            // `query_status` (same contract as `poll_lan_api`).
+            // `query_status` (same contract as `confirm_lan_command`).
             let status = client.query_status(lan_dev).await?;
             let settled = previous_brightness.is_none_or(|prev| status.brightness != prev);
             self.device_mut(&lan_dev.sku, &lan_dev.device)
@@ -2150,35 +2512,36 @@ impl State {
         {
             return Ok(());
         }
+        self.forget_wide_segments(device).await;
 
+        let mut lan_was_silent = false;
         if let Some(lan_dev) = &device.lan_device {
-            let color = crate::lan_api::DeviceColor { r, g, b };
+            let command = LampCommand::Colour(DeviceColor { r, g, b });
             log::info!("Using LAN API to set {device} color");
-            let sending = lan_dev.send_color_rgb(color).await;
-            // Clear before polling: poll_lan_api emits the state notification, so the
-            // scene must already be cleared or HA briefly sees the new color + old scene.
+            let sending = command.send_over_lan(lan_dev).await;
+            // Clear before confirming, which emits the state notification: the scene
+            // must already be cleared or HA briefly sees the new color + old scene.
             self.device_mut(&device.sku, &device.id)
                 .await
                 .set_active_scene(None);
-            let result = async {
-                sending?;
-                self.poll_lan_api(lan_dev, |status| status.color == color)
-                    .await
+            let confirmed = match sending {
+                Ok(()) => self.confirm_lan_command(lan_dev, command).await,
+                Err(err) => Err(err),
+            };
+            match confirmed {
+                Ok(_) => return Ok(()),
+                Err(err) => self.turn_to_cloud(device, lan_dev, command, err).await?,
             }
-            .await;
-            if self
-                .settle_lan_command(device, lan_dev, result, move |status| status.color == color)
-                .await?
-            {
-                return Ok(());
-            }
+            lan_was_silent = true;
         }
 
         if device.iot_api_supported() {
-            if let Some(iot) = self.iot_for_command(device).await {
+            if let Some(iot) = self.iot_for_light(device).await {
                 if let Some(info) = &device.undoc_device_info {
                     log::info!("Using IoT API to set {device} color");
-                    iot.set_color_rgb(&info.entry, r, g, b).await?;
+                    let command = LampCommand::Colour(DeviceColor { r, g, b });
+                    self.send_account_command(&iot, device, &info.entry, command, lan_was_silent)
+                        .await?;
                     self.device_mut(&device.sku, &device.id)
                         .await
                         .set_active_scene(None);
@@ -2211,6 +2574,14 @@ impl State {
         g: u8,
         b: u8,
     ) -> anyhow::Result<()> {
+        let wish = SegmentWish {
+            segment,
+            rgb: Some((r, g, b)),
+            brightness: None,
+        };
+        if self.goes_wide(device, &wish).await {
+            return self.send_wide_segments(device, &[wish]).await;
+        }
         if let Some(lan_dev) = &device.lan_device {
             match device.local_segment_protocol() {
                 Some(protocol)
@@ -2253,6 +2624,14 @@ impl State {
         segment: u32,
         percent: u8,
     ) -> anyhow::Result<()> {
+        let wish = SegmentWish {
+            segment,
+            rgb: None,
+            brightness: Some(percent),
+        };
+        if self.goes_wide(device, &wish).await {
+            return self.send_wide_segments(device, &[wish]).await;
+        }
         if let Some(lan_dev) = &device.lan_device {
             match device.local_segment_protocol() {
                 Some(protocol)
@@ -2423,15 +2802,104 @@ impl State {
         let device = self
             .resolve_device_for_control_without_poll(device_id)
             .await?;
+        let mut wide = vec![];
+        let mut others = vec![];
+        for wish in wishes {
+            if self.goes_wide(&device, wish).await {
+                wide.push(*wish);
+            } else {
+                others.push(*wish);
+            }
+        }
+        let wishes = others;
+        if !wide.is_empty() {
+            if let Err(err) = self.send_wide_segments(&device, &wide).await {
+                log::error!("While setting segments of {device}: {err:#}");
+            }
+        }
+        if wishes.is_empty() {
+            return Ok(());
+        }
         let client = self.get_platform_client().await;
         let segments: Vec<u32> = wishes.iter().map(|wish| wish.segment).collect();
         let route = SegmentRoute::choose(&device, client.as_ref(), &segments, false)
             .ok_or_else(|| anyhow::anyhow!("Unable to control the segments of {device}"))?;
 
         let (colour_limit, brightness_limit) = route.limits();
-        let requests = plan_requests(wishes, colour_limit, brightness_limit);
+        let requests = plan_requests(&wishes, colour_limit, brightness_limit);
         self.send_segment_requests(&device, route, &requests, true)
             .await;
+        Ok(())
+    }
+
+    /// Whether this is for `send_wide_segments`. A model that is only expected
+    /// to need that keeps the Platform API while the Govee account is not
+    /// connected, as such a light may ignore the frame over the LAN, and for a
+    /// segment to dim whose colour is not known.
+    async fn goes_wide(&self, device: &Device, wish: &SegmentWish) -> bool {
+        if !device.needs_wide_mask(wish.segment) {
+            return false;
+        }
+        if known_wide_segments_from(&device.sku).is_some() {
+            return true;
+        }
+        let has_colour = wish.rgb.is_some() || device.wide_segment(wish.segment).is_some();
+        has_colour && device.iot_control_allowed() && self.iot_device(device).await.is_some()
+    }
+
+    /// Before a command for the whole light, which changes them too
+    async fn forget_wide_segments(&self, device: &Device) {
+        if device.needs_wide_mask(u32::MAX) {
+            self.device_mut(&device.sku, &device.id)
+                .await
+                .forget_wide_segments();
+        }
+    }
+
+    /// Sets segments that the Platform API cannot set one by one, see
+    /// `Device::needs_wide_mask`. Never through the Platform API: that would
+    /// change the whole light.
+    async fn send_wide_segments(
+        self: &Arc<Self>,
+        device: &Device,
+        wishes: &[SegmentWish],
+    ) -> anyhow::Result<()> {
+        // An earlier batch may have changed them since `device` was read
+        let current = self.device_by_id(&device.id).await;
+        let current = current.as_ref().unwrap_or(device);
+        let (colours, unknown) = as_dimmed_colours(wishes, |segment| current.wide_segment(segment));
+        if !unknown.is_empty() {
+            log::warn!(
+                "Segments {unknown:?} of {device} are dimmed by their colour, which is \
+                 not known yet. Choose a colour for them first"
+            );
+        }
+        let settings: Vec<(u32, SegmentSetting)> = colours
+            .iter()
+            .map(|(segment, color)| (*segment, SegmentSetting::Colour(color.dimmed())))
+            .collect();
+        for request in requests_for(&settings, usize::MAX, usize::MAX) {
+            let SegmentSetting::Colour(rgb) = request.setting() else {
+                continue;
+            };
+            let segments = request.segments();
+            let commands = crate::ble::encode_wide_segment_rgb(segments, rgb)?.base64();
+            self.send_pt_real_account_or_lan(
+                device,
+                commands,
+                &format!("set segments {segments:?} color"),
+            )
+            .await?;
+            let mut canonical = self.device_mut(&device.sku, &device.id).await;
+            let now = Instant::now();
+            for (segment, color) in &colours {
+                if segments.contains(segment) {
+                    canonical.note_sent_wide_segment(*segment, *color, now);
+                }
+            }
+            // A solid per-segment color ends any scene the bridge had applied
+            canonical.set_active_scene(None);
+        }
         Ok(())
     }
 
@@ -2708,7 +3176,9 @@ impl State {
             }
             match self.device_by_id(&id).await {
                 Some(device)
-                    if device.has_pending_platform_control() || device.has_unsettled_toggle() =>
+                    if device.has_pending_platform_control()
+                        || device.has_unsettled_toggle()
+                        || device.awaits_scene_power() =>
                 {
                     continue
                 }
@@ -2876,6 +3346,18 @@ impl State {
             let (names_by_code, with_speed) =
                 self.index_scene_library(device, &catalog.categories).await;
             let mut canonical = self.device_mut(&device.sku, &device.id).await;
+            // One without some of its scenes does not replace a whole one
+            if catalog.platform_signature.is_none() {
+                let mut whole = canonical
+                    .scene_catalog_cache()
+                    .filter(|cached| cached.platform_signature.is_some())
+                    .map(|cached| cached.categories.clone())
+                    .unwrap_or_default();
+                retain_executable_scenes(&mut whole);
+                if !whole.is_empty() {
+                    return Ok(whole);
+                }
+            }
             canonical.set_scene_catalog(catalog.clone());
             canonical.set_scene_names_by_code(names_by_code);
             canonical.set_effects_with_speed(with_speed);
@@ -2900,7 +3382,10 @@ impl State {
             self.get_platform_client().await,
             device.http_device_info.as_ref(),
         ) {
-            (Some(client), Some(info)) => client.get_scene_caps(info).await.unwrap_or_default(),
+            (Some(client), Some(info)) => {
+                let scenes = client.get_scene_caps(info).await;
+                scenes.unwrap_or_default().caps
+            }
             _ => vec![],
         };
         // Matched to the library as `library_effect` will when sending
@@ -3032,12 +3517,12 @@ impl State {
         let Some(lan_dev) = device.lan_device.as_ref() else {
             return Ok(());
         };
-        match device.lan_music_style(name) {
+        match device.direct_music_style(name) {
             // Automatic colours: a fixed colour given with the effect is not
             // remembered
             Some(style) => {
-                self.send_music_style_over_lan(&device, style, device.music_sensitivity(), None)
-                    .await?
+                self.send_music_style(&device, style, device.music_sensitivity(), None)
+                    .await?;
             }
             None => self.send_scene_over_lan(&device, lan_dev, name).await?,
         }
@@ -3082,10 +3567,11 @@ impl State {
             device.http_device_info.as_ref(),
         ) {
             (Some(client), Some(info)) if !device.avoid_platform_api() => {
-                client.get_scene_caps(info).await.unwrap_or_else(|err| {
+                let scenes = client.get_scene_caps(info).await.unwrap_or_else(|err| {
                     log::debug!("Scene list of {device} for LAN: {err:#}");
-                    vec![]
-                })
+                    Default::default()
+                });
+                scenes.caps
             }
             _ => vec![],
         };
@@ -3154,7 +3640,7 @@ impl State {
     /// Fetches the scene catalog from the Govee API (no caching).
     async fn fetch_scene_catalog(&self, device: &Device) -> anyhow::Result<SceneCatalogCache> {
         let platform_client = self.get_platform_client().await;
-        let platform_signature = platform_client
+        let mut platform_signature = platform_client
             .as_ref()
             .and_then(|_| scene_platform_signature(device));
 
@@ -3166,7 +3652,11 @@ impl State {
         // alone: it never hides a controllable scene and never loses a thumbnail that exists.
         if let Some(client) = platform_client {
             if let Some(info) = &device.http_device_info {
-                let mut names = sort_and_dedup_scenes(client.list_scene_names(info).await?);
+                let (names, has_all) = client.scene_names(info).await?;
+                if !has_all {
+                    platform_signature = None;
+                }
+                let mut names = sort_and_dedup_scenes(names);
                 remove_fan_speeds(device, info, &mut names);
                 if !names.is_empty() {
                     let media = scene_media_by_name(&device.sku).await;
@@ -3223,6 +3713,18 @@ impl State {
             platform_signature,
             categories: vec![],
         })
+    }
+
+    /// Whether the scenes in hand may not be all of the scenes that the device
+    /// has now, as one of Govee's lists could not be had
+    pub async fn lacks_scenes(&self, device_id: &str) -> bool {
+        let Some(device) = self.device_by_id(device_id).await else {
+            return false;
+        };
+        match device.scene_catalog_cache() {
+            Some(catalog) => self.should_refresh_scene_catalog(&device, catalog).await,
+            None => false,
+        }
     }
 
     async fn should_refresh_scene_catalog(
@@ -3296,6 +3798,7 @@ impl State {
         if scene == NO_EFFECT {
             return self.device_end_effect(device).await;
         }
+        self.forget_wide_segments(device).await;
         let path = self.send_scene(device, scene, music_color).await?;
         // A scene is not read back, so report it now rather than at the next
         // poll, which can be half a minute away
@@ -3309,7 +3812,8 @@ impl State {
     /// Tells the broker that a scene has been applied, on
     /// `gv2mqtt/<id>/scene-applied`, as `{"scene": name, "via": path}`.
     /// Not retained. Over the Platform API it goes out once Govee has accepted
-    /// the request; over the LAN once the light has answered a status query
+    /// the request, through the Govee account once it is sent, as Govee says
+    /// nothing back; over the LAN once the light has answered a status query
     /// after the scene packet, so that it is the light that is vouching for it.
     /// A light that does not answer gets no event.
     ///
@@ -3401,24 +3905,24 @@ impl State {
             return Ok(ScenePath::Lan);
         }
         // TODO: some plumbing to maintain offline scene controls for preferred-LAN control
-        if let Some(style) = device.lan_music_style(scene) {
+        if let Some(style) = device.direct_music_style(scene) {
             // Read fresh, as the Platform API path below does
             let sensitivity = self
                 .device_music_sensitivity(&device.id)
                 .await
                 .unwrap_or_else(|| device.music_sensitivity());
             match self
-                .send_music_style_over_lan(device, style, sensitivity, music_color)
+                .send_music_style(device, style, sensitivity, music_color)
                 .await
             {
-                Ok(()) => {
+                Ok(path) => {
                     self.device_mut(&device.sku, &device.id)
                         .await
                         .set_active_scene(Some(scene));
-                    return Ok(ScenePath::Lan);
+                    return Ok(path);
                 }
                 Err(err) => {
-                    log::info!("Not over LAN: {err:#}; using the Platform API for {device}");
+                    log::info!("Not directly: {err:#}; using the Platform API for {device}");
                 }
             }
         }
@@ -3477,7 +3981,16 @@ impl State {
             if let Some(client) = self.get_platform_client().await {
                 if let Some(info) = &device.http_device_info {
                     log::info!("Using Platform API to set {device} to scene {scene}");
-                    let settings = if scene.strip_prefix("Music: ").is_some() {
+                    let settings = if let Some(style) = scene.strip_prefix("Music: ") {
+                        if crate::music::direct_music_style(&device.sku, style)
+                            .is_some_and(|found| found.route == StyleRoute::AccountFirst)
+                        {
+                            log::warn!(
+                                "The Platform API is known to make this model go dark \
+                                 instead. It works through the Govee account: set the \
+                                 email and password of the account"
+                            );
+                        }
                         // Music styles carry the stored sensitivity preference:
                         // it cannot be sent on its own, so it rides the style
                         // change. Read it fresh rather than from `device`:
@@ -3520,31 +4033,42 @@ impl State {
         anyhow::bail!("Unable to set scene for {device}");
     }
 
-    /// Switches a light to a music style with the `33 05 13` frame over LAN,
-    /// with automatic colours, or one colour when `colour` is given
-    async fn send_music_style_over_lan(
+    /// Switches a light to a music style with the `33 05 13` frame, with
+    /// automatic colours, or one colour when `colour` is given. Says which way
+    /// it went.
+    async fn send_music_style(
         &self,
         device: &Device,
-        style: &crate::music::MusicStyle,
+        DirectStyle { route, style }: DirectStyle,
         sensitivity: u8,
         colour: Option<DeviceColor>,
-    ) -> anyhow::Result<()> {
-        let lan_dev = device
-            .lan_device
-            .as_ref()
-            .with_context(|| format!("{device} is not on the LAN"))?;
+    ) -> anyhow::Result<ScenePath> {
+        // Of the styles that go through the account, only the older ones have
+        // room for a colour. The others bring their own.
+        let takes_colour = route == StyleRoute::Lan || style.shape == StyleShape::Inline;
         let command = crate::ble::SetMusicStyle {
             style: style.profile,
             sensitivity: sensitivity.min(100),
             parameter: style.lan_parameter,
-            colour: colour.map(|c| [c.r, c.g, c.b]),
+            colour: colour.filter(|_| takes_colour).map(|c| [c.r, c.g, c.b]),
         };
         let encoded = Base64HexBytes::encode_for_sku("Generic:Light", &command)?.base64();
-        log::info!(
-            "Using LAN API to set {device} to music style {} (sensitivity {sensitivity})",
-            style.name
-        );
-        lan_dev.send_real(encoded).await
+        let label = format!("set music style {} (sensitivity {sensitivity})", style.name);
+        match route {
+            StyleRoute::AccountFirst => {
+                self.send_pt_real_account_or_lan(device, encoded, &label)
+                    .await
+            }
+            StyleRoute::Lan => {
+                let lan_dev = device
+                    .lan_device
+                    .as_ref()
+                    .with_context(|| format!("{device} is not on the LAN"))?;
+                log::info!("Using LAN API to {label} for {device}");
+                lan_dev.send_real(encoded).await?;
+                Ok(ScenePath::Lan)
+            }
+        }
     }
 
     /// A new music sensitivity takes effect at once where the light plays a
@@ -3567,16 +4091,16 @@ impl State {
         let on = device.device_state().map(|s| s.on) == Some(true);
         let Some(style) = device
             .active_scene_name()
-            .and_then(|effect| device.lan_music_style(effect))
+            .and_then(|effect| device.direct_music_style(effect))
             .filter(|_| on)
         else {
             return Ok(false);
         };
         let sent = self
-            .send_music_style_over_lan(&device, style, sensitivity, None)
+            .send_music_style(&device, style, sensitivity, None)
             .await;
         drop(permit);
-        sent.map(|()| true)
+        sent.map(|_| true)
     }
 
     /// Program music mode with a caller-chosen palette. LAN-only: the
@@ -3635,9 +4159,6 @@ fn remove_fan_speeds(device: &Device, info: &HttpDeviceInfo, names: &mut Vec<Str
     }
 }
 
-/// How long to hold out for the exact value before a near one will do
-const EXACT_READ_BACK: Duration = Duration::from_secs(1);
-
 /// How long to wait before each look, over the LAN, at what became of a
 /// command that went through the cloud instead
 const CLOUD_BACKUP_CHECKS: [Duration; 3] = [
@@ -3652,22 +4173,14 @@ fn is_lan_silence(err: &anyhow::Error) -> bool {
     err.is::<StatusTimeout>() || err.is::<std::io::Error>()
 }
 
-/// How often a LAN power command is sent in all, while unconfirmed
-const LAN_POWER_SENDS: u32 = 3;
-/// How long the lamp gets to confirm one before the next
-const LAN_POWER_RESEND_AFTER: Duration = Duration::from_millis(1500);
-
-/// Whether an unconfirmed power command should go out again
-fn power_resend_due(sends: u32, waited: Duration) -> bool {
-    sends < LAN_POWER_SENDS && waited >= LAN_POWER_RESEND_AFTER
-}
-
-/// Whether a value read back from a device confirms the one that was sent.
-/// Some lamps report brightness or color temperature slightly rounded, and
-/// insisting on equality holds up the next command until the wait times out.
-/// A near value is not taken at once, because it may be the old one.
-fn reads_back(actual: u32, wanted: u32, tolerance: u32, waited: Duration) -> bool {
-    actual == wanted || (waited >= EXACT_READ_BACK && actual.abs_diff(wanted) <= tolerance)
+/// What came of a power command that went over the LAN
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LanOutcome {
+    Done,
+    /// The lamp answers, but says it did not follow. The cloud is next.
+    Ignored,
+    /// The lamp gave no answer, so it may have followed. The cloud is next.
+    Silent,
 }
 
 fn retain_executable_scenes(categories: &mut Vec<SceneCatalogCategory>) {
@@ -3821,6 +4334,8 @@ const LAN_ONLY_LOOKUP_LIMIT: Duration = Duration::from_secs(15);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ScenePath {
     Lan,
+    /// Through the Govee account
+    Account,
     Platform,
 }
 
@@ -3828,6 +4343,7 @@ impl ScenePath {
     fn label(self) -> &'static str {
         match self {
             ScenePath::Lan => "lan",
+            ScenePath::Account => "account",
             ScenePath::Platform => "platform",
         }
     }
@@ -3986,8 +4502,10 @@ fn enrich_scene_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lan_api::DeviceStatus as LanDeviceStatus;
     use crate::platform_api::test::SceneCatalogFixture;
     use crate::platform_api::DeviceCapabilityKind;
+    use crate::service::account_commands::AccountCommands;
 
     fn test_scene_catalog_cache(
         platform_signature: Option<String>,
@@ -4531,26 +5049,796 @@ mod tests {
         assert_eq!(result, vec!["aurora", "Blaze", "Sunset"]);
     }
 
-    #[test]
-    fn a_rounded_read_back_is_accepted_only_after_waiting() {
-        let soon = Duration::from_millis(100);
-        let later = EXACT_READ_BACK;
-        assert!(reads_back(50, 50, 1, soon));
-        assert!(!reads_back(49, 50, 1, soon));
-        assert!(reads_back(49, 50, 1, later));
-        assert!(!reads_back(48, 50, 1, later));
-        assert!(reads_back(4000, 4100, 100, later));
-        assert!(!reads_back(4000, 4101, 100, later));
+    /// wez/govee2mqtt#747
+    #[tokio::test]
+    async fn a_lamp_that_a_lan_power_command_restarts_is_switched_through_the_cloud() {
+        const ID: &str = "H6:0A:6R:ES:TA:RT:00:01";
+        let state: StateHandle = Arc::new(State::new());
+        let seen = lan_lamp(&state, "H60A6", ID, "1.00.48", 0).await;
+        let device = state.device_by_id(ID).await.unwrap();
+
+        // Without an account or API key there is only the LAN
+        state.device_power_on(&device, false).await.unwrap();
+        assert_eq!(std::mem::take(&mut *seen.lock().unwrap()).len(), 1);
+
+        let (base_url, captured) = spawn_platform_control_mock().await;
+        state
+            .set_platform_client(GoveeApiClient::new_for_test("test-key", base_url))
+            .await;
+        state.device_mut("H60A6", ID).await.set_http_device_info(
+            serde_json::from_value(serde_json::json!({
+                "sku": "H60A6",
+                "device": ID,
+                "deviceName": "Ceiling",
+                "type": "devices.types.light",
+                "capabilities": [{
+                    "type": "devices.capabilities.on_off",
+                    "instance": "powerSwitch",
+                    "parameters": {"dataType": "ENUM", "options": [
+                        {"name": "on", "value": 1}, {"name": "off", "value": 0}
+                    ]}
+                }],
+            }))
+            .unwrap(),
+        );
+        let device = state.device_by_id(ID).await.unwrap();
+        state.device_power_on(&device, false).await.unwrap();
+        state.device_light_power_on(&device, false).await.unwrap();
+        assert_eq!(captured.lock().await.len(), 2);
+        assert_eq!(*seen.lock().unwrap(), []);
+        // Everything else still goes over the LAN
+        state.device_set_brightness(&device, 40).await.unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
-    #[test]
-    fn an_unconfirmed_power_command_is_sent_three_times_in_all() {
-        let soon = Duration::from_millis(1400);
-        let later = Duration::from_millis(1500);
-        assert!(!power_resend_due(1, soon));
-        assert!(power_resend_due(1, later));
-        assert!(power_resend_due(2, later));
-        assert!(!power_resend_due(3, later));
+    /// fleshinachair/govee2mqtt-revived#87
+    #[tokio::test]
+    async fn a_lamp_that_ignores_off_over_the_lan_is_switched_off_through_the_cloud() {
+        // What the lamp gets over the LAN, and what the Platform API gets
+        async fn switch(
+            id: &str,
+            missed: std::ops::Range<usize>,
+            has_api_key: bool,
+            switches: &[bool],
+            light_only: bool,
+        ) -> (
+            Vec<JsonValue>,
+            Vec<JsonValue>,
+            crate::service::command_check::Tally,
+        ) {
+            let state: StateHandle = Arc::new(State::new());
+            let seen = lan_lamp_missing(&state, "H70A1", id, "1.06.24", missed).await;
+            let (base_url, captured) = spawn_platform_control_mock().await;
+            if has_api_key {
+                state
+                    .set_platform_client(GoveeApiClient::new_for_test("test-key", base_url))
+                    .await;
+            }
+            state.device_mut("H70A1", id).await.set_http_device_info(
+                serde_json::from_value(serde_json::json!({
+                    "sku": "H70A1",
+                    "device": id,
+                    "deviceName": "Outdoor",
+                    "type": "devices.types.light",
+                    "capabilities": [{
+                        "type": "devices.capabilities.on_off",
+                        "instance": "powerSwitch",
+                        "parameters": {"dataType": "ENUM", "options": [
+                            {"name": "on", "value": 1}, {"name": "off", "value": 0}
+                        ]}
+                    }],
+                }))
+                .unwrap(),
+            );
+            for on in switches {
+                let device = state.device_by_id(id).await.unwrap();
+                if light_only {
+                    state.device_light_power_on(&device, *on).await.unwrap();
+                } else {
+                    state.device_power_on(&device, *on).await.unwrap();
+                }
+            }
+            let lan = seen
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, data)| data["value"].clone())
+                .collect();
+            let cloud = captured
+                .lock()
+                .await
+                .iter()
+                .map(|request| request["payload"]["capability"]["value"].clone())
+                .collect();
+            let device = state.device_by_id(id).await.unwrap();
+            let tally = device.command_checks.tallies().get("power_lan").copied();
+            (lan, cloud, tally.unwrap_or_default())
+        }
+
+        // They wait for the lamp, so all at once
+        let (ignored, light_only, late, on, no_cloud) = tokio::join!(
+            switch("H7:0A:1I:GN:OR:ES:00:01", 0..9, true, &[false], false),
+            switch("H7:0A:1I:GN:OR:ES:00:02", 0..9, true, &[false], true),
+            switch("H7:0A:1I:GN:OR:ES:00:03", 0..2, true, &[false], false),
+            switch("H7:0A:1I:GN:OR:ES:00:04", 1..9, true, &[false, true], false),
+            switch("H7:0A:1I:GN:OR:ES:00:05", 0..9, false, &[false], false),
+        );
+        for (lan, cloud, tally) in [ignored, light_only] {
+            assert_eq!(lan, [0, 0, 0]);
+            assert_eq!(cloud, [0]);
+            assert_eq!((tally.followed, tally.not_followed), (0, 1));
+        }
+        // The third "off" worked
+        assert_eq!(late.0, [0, 0, 0]);
+        assert!(late.1.is_empty());
+        assert_eq!((late.2.followed, late.2.not_followed), (1, 0));
+        // "On" is never sent another way
+        assert_eq!(on.0, [0, 1, 1, 1]);
+        assert!(on.1.is_empty());
+        // Without an account or API key it stays as it was
+        assert_eq!(no_cloud.0, [0, 0, 0]);
+    }
+
+    type SeenCommands = Arc<std::sync::Mutex<Vec<(String, JsonValue)>>>;
+
+    /// A lamp on the loopback that is on and answers status queries. It takes
+    /// no notice of the first `missed` commands. Returns the commands it got.
+    async fn lan_lamp(
+        state: &StateHandle,
+        sku: &str,
+        id: &str,
+        firmware: &str,
+        missed: usize,
+    ) -> SeenCommands {
+        lan_lamp_missing(state, sku, id, firmware, 0..missed).await
+    }
+
+    /// The same, with the first and last command it takes no notice of
+    async fn lan_lamp_missing(
+        state: &StateHandle,
+        sku: &str,
+        id: &str,
+        firmware: &str,
+        missed: std::ops::Range<usize>,
+    ) -> SeenCommands {
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket");
+        crate::lan_api::set_test_cmd_port(id, sock.local_addr().unwrap().port());
+        let client = LanClient::for_test(crate::lan_api::LanQueryPolicy::default());
+        state.set_lan_client(client.clone()).await;
+        state.device_mut(sku, id).await.set_lan_device(LanDevice {
+            ip: "127.0.0.1".parse().unwrap(),
+            device: id.to_string(),
+            sku: sku.to_string(),
+            ble_version_hard: String::new(),
+            ble_version_soft: String::new(),
+            wifi_version_hard: String::new(),
+            wifi_version_soft: firmware.to_string(),
+        });
+
+        let seen = SeenCommands::default();
+        let commands = seen.clone();
+        tokio::spawn(async move {
+            let mut shows = LanDeviceStatus {
+                on: true,
+                brightness: 100,
+                ..Default::default()
+            };
+            let mut nth = 0;
+            let mut buf = [0u8; 2048];
+            while let Ok((len, from)) = sock.recv_from(&mut buf).await {
+                let json: JsonValue = serde_json::from_slice(&buf[..len]).unwrap();
+                let command = json["msg"]["cmd"].as_str().unwrap().to_string();
+                let data = json["msg"]["data"].clone();
+                if command == "devStatus" {
+                    client.hear_for_test(from.ip(), shows.clone()).await;
+                    continue;
+                }
+                commands
+                    .lock()
+                    .unwrap()
+                    .push((command.clone(), data.clone()));
+                nth += 1;
+                if missed.contains(&(nth - 1)) {
+                    continue;
+                }
+                match command.as_str() {
+                    "turn" => shows.on = data["value"] == 1,
+                    "brightness" => shows.brightness = data["value"].as_u64().unwrap() as u8,
+                    "colorwc" => {
+                        shows.color = serde_json::from_value(data["color"].clone()).unwrap();
+                        shows.color_temperature_kelvin =
+                            data["colorTemInKelvin"].as_u64().unwrap() as u32;
+                    }
+                    "ptReal" => {}
+                    other => panic!("unexpected {other}"),
+                }
+            }
+        });
+        seen
+    }
+
+    /// From Home Assistant's switch to what the lamp is sent, and what the
+    /// switches show
+    #[tokio::test]
+    async fn one_light_bar_is_switched_without_the_other() {
+        use crate::light_bars::LitBars;
+        const ID: &str = "H6:04:6B:AR:S0:00:00:01";
+        let state: StateHandle = Arc::new(State::new());
+        let seen = lan_lamp(&state, "H6046", ID, "", 0).await;
+        let switch = async |instance: &str, command: &str| {
+            crate::service::hass::apply_switch_command(command, ID, instance, &state)
+                .await
+                .unwrap();
+            // Bar commands are not answered, so the lamp may read them later
+            sleep(Duration::from_millis(50)).await;
+            std::mem::take(&mut *seen.lock().unwrap())
+        };
+        let report = async |bits: u8| {
+            let mut lamp = state.device_mut("H6046", ID).await;
+            lamp.set_lit_bars(LitBars::from_bits(bits));
+        };
+        let bars = |bits: u8| {
+            let frame = Base64HexBytes::with_bytes(vec![0x33, 0x33, bits]).base64();
+            (
+                "ptReal".to_string(),
+                serde_json::json!({ "command": frame }),
+            )
+        };
+        let turn = |on: u8| ("turn".to_string(), serde_json::json!({ "value": on }));
+
+        // Before the lamp has said which bars are lit: it is on, so both are
+        let device = state.device_by_id(ID).await.unwrap();
+        state.device_power_on(&device, true).await.unwrap();
+        seen.lock().unwrap().clear();
+        assert_eq!(switch("leftBar", "OFF").await, [bars(0x10)]);
+        report(0x10).await;
+
+        // Commands in a row, before the lamp has confirmed any of them
+        assert_eq!(switch("leftBar", "ON").await, [bars(0x11)]);
+        assert_eq!(switch("rightBar", "OFF").await, [bars(0x01)]);
+        // An older report does not turn the switch back
+        report(0x11).await;
+        let device = state.device_by_id(ID).await.unwrap();
+        assert_eq!(device.requested_toggle("rightBar"), Some(false));
+
+        // The last bar takes the lamp with it, so that the light is off too
+        assert_eq!(switch("leftBar", "OFF").await, [turn(0)]);
+        // Nothing that was told before counts for a lamp that is off, and the
+        // bar comes before the power: otherwise both light up for a moment
+        assert_eq!(switch("rightBar", "ON").await, [bars(0x10), turn(1)]);
+        report(0x10).await;
+
+        // Switched off and on as a whole, which lights both. The last report
+        // is from while it was off.
+        let device = state.device_by_id(ID).await.unwrap();
+        state.device_power_on(&device, false).await.unwrap();
+        report(0x00).await;
+        state.device_power_on(&device, true).await.unwrap();
+        seen.lock().unwrap().clear();
+        assert_eq!(switch("rightBar", "OFF").await, [bars(0x01)]);
+    }
+
+    #[tokio::test]
+    async fn a_lamp_switched_off_during_a_fade_stays_off() {
+        const FADE: &str = r#"{"state":"ON","brightness":10,"transition":3}"#;
+        async fn commands_of_a_fade(id: &str, is_woken: bool) -> Vec<String> {
+            let state: StateHandle = Arc::new(State::new());
+            let seen = lan_lamp(&state, "H6072", id, "", 0).await;
+            let device = state.device_by_id(id).await.unwrap();
+            let lamp = device.lan_device.as_ref().unwrap();
+            // As the Govee app does it, which the bridge is not told about
+            let switch_off = || LampCommand::Power(false).send_over_lan(lamp);
+            if !is_woken {
+                switch_off().await.unwrap();
+            }
+            from_home_assistant(&state, id, FADE).await;
+            if is_woken {
+                sleep(Duration::from_millis(1500)).await;
+                switch_off().await.unwrap();
+                sleep(Duration::from_millis(2500)).await;
+            } else {
+                sleep(Duration::from_secs(4)).await;
+            }
+            assert!(!state.is_lan_lamp_on(&device).await.unwrap());
+            let seen = seen.lock().unwrap();
+            seen.iter().map(|(command, _)| command.clone()).collect()
+        }
+        let (switched_off, never_on) = tokio::join!(
+            commands_of_a_fade("FA:DE:OF:FD:UR:IN:G0:01", true),
+            commands_of_a_fade("FA:DE:NE:VE:RO:NE:00:02", false),
+        );
+        assert_eq!(switched_off, ["brightness", "brightness", "turn"]);
+        // One that a brightness does not wake gets all of the steps
+        let brightness = ["brightness"; 4];
+        assert_eq!(never_on, [&["turn"][..], &brightness[..]].concat());
+    }
+
+    /// Something else that switches a light is told from the bridge, a group
+    /// and a Tap-to-Run shortcut
+    #[tokio::test]
+    async fn a_light_that_something_else_switched_is_counted() {
+        async fn switched_off(id: &str, by_bridge: impl AsyncFnOnce(&StateHandle)) -> u32 {
+            let state: StateHandle = Arc::new(State::new());
+            lan_lamp(&state, "H6072", id, "", 0).await;
+            let device = state.device_by_id(id).await.unwrap();
+            assert_eq!(state.is_lan_lamp_on(&device).await, Some(true));
+            by_bridge(&state).await;
+            // As the Govee app, or a group or shortcut, does it
+            let lamp = device.lan_device.as_ref().unwrap();
+            LampCommand::Power(false).send_over_lan(lamp).await.unwrap();
+            assert_eq!(state.is_lan_lamp_on(&device).await, Some(false));
+            let device = state.device_by_id(id).await.unwrap();
+            device.outside_changes.counts().switched_off
+        }
+
+        assert_eq!(switched_off("OU:TS:ID:E0:00:01", async |_| ()).await, 1);
+        const ID: &str = "OU:TS:ID:E0:00:02";
+        let by_command = switched_off(ID, async |state| {
+            from_home_assistant(state, ID, r#"{"state":"OFF"}"#).await;
+        });
+        assert_eq!(by_command.await, 0);
+        let by_group = switched_off("OU:TS:ID:E0:00:03", async |state| {
+            drop(state.device_mut("SameModeGroup", "1234567").await);
+            drop(
+                state
+                    .resolve_device_for_control_without_poll("1234567")
+                    .await,
+            );
+        });
+        assert_eq!(by_group.await, 0);
+        let by_shortcut = switched_off("OU:TS:ID:E0:00:04", async |state| {
+            let item = serde_json::json!({"name": "Movie", "entries": [], "feasts": []});
+            let item = serde_json::from_value(item).unwrap();
+            crate::service::one_click::run_one_click(state, &item)
+                .await
+                .unwrap();
+        });
+        assert_eq!(by_shortcut.await, 0);
+    }
+
+    /// Watching a device must never switch or change it, whatever it shows:
+    /// only questions go out, over any route and for every model.
+    #[tokio::test]
+    async fn a_device_that_is_only_watched_gets_nothing_but_questions() {
+        use axum::{Json, Router};
+        type Asked = Arc<std::sync::Mutex<Vec<String>>>;
+
+        // Every path is answered, so that none goes unseen
+        let asked = Asked::default();
+        let paths = asked.clone();
+        let app = Router::new().fallback(move |uri: axum::http::Uri| async move {
+            paths.lock().unwrap().push(uri.path().to_string());
+            Json(serde_json::json!({
+                "requestId": "test", "code": 200, "msg": "success",
+                "payload": {"sku": "H0000", "device": "00:00", "capabilities": [{
+                    "type": "devices.capabilities.on_off",
+                    "instance": "powerSwitch",
+                    "state": {"value": 1},
+                }]},
+            }))
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let api = GoveeApiClient::new_for_test("test-key", url);
+
+        let client = mosquitto_rs::Client::with_id("g2m-only-watched", true).unwrap();
+        let (iot, published) = IotClient::recording_for_test(client);
+        // Never dropped: destroying a mosquitto client hangs on Windows GNU
+        // builds.
+        std::mem::forget(iot.clone());
+
+        // Two that are not in the table: fleshinachair/govee2mqtt-revived#87
+        // and the TV light of #88
+        let mut models: Vec<(String, DeviceType)> = ["H70A1", "H605B"]
+            .map(|sku| (sku.to_string(), DeviceType::Light))
+            .into();
+        models.extend(
+            crate::service::quirks::known_quirks()
+                .filter(|quirk| !quirk.ble_only)
+                .map(|quirk| (quirk.sku.to_string(), quirk.device_type.clone())),
+        );
+        assert!(models.iter().any(|(sku, _)| sku == "H6062"));
+
+        let long_ago = chrono::Utc::now() - chrono::Duration::hours(1);
+        for (number, (sku, device_type)) in models.iter().enumerate() {
+            for has_lan in [false, true] {
+                let id = format!("WA:TC:HE:D0:{}:{number:06}", u8::from(has_lan));
+                let state: StateHandle = Arc::new(State::new());
+                state.set_iot_client(iot.clone()).await;
+                state.set_platform_client(api.clone()).await;
+                let seen = if has_lan {
+                    Some(lan_lamp(&state, sku, &id, "", 0).await)
+                } else {
+                    None
+                };
+                {
+                    let mut device = state.device_mut(sku, &id).await;
+                    device.set_undoc_device_info(test_undoc_entry(sku, &id), None);
+                    device.set_http_device_info(HttpDeviceInfo {
+                        sku: sku.clone(),
+                        device: id.clone(),
+                        device_name: "Watched".to_string(),
+                        device_type: device_type.clone(),
+                        capabilities: vec![],
+                    });
+                }
+                // Nothing is known yet, then it is off, and then it is on
+                for on in [None, Some(false), Some(true)] {
+                    if let Some(on) = on {
+                        let mut device = state.device_mut(sku, &id).await;
+                        device.set_active_scene(Some("Aurora"));
+                        device.set_iot_device_status(LanDeviceStatus {
+                            on,
+                            brightness: 75,
+                            mode: Some(21),
+                            ..Default::default()
+                        });
+                        device.last_iot_device_status_update = Some(long_ago);
+                        device.last_http_device_state_update = None;
+                        device.last_lan_device_status_update = None;
+                        device.last_polled = Some(long_ago);
+                    }
+                    let device = state.device_by_id(&id).await.unwrap();
+                    crate::commands::serve::poll_single_device(&state, &device)
+                        .await
+                        .unwrap_or_else(|err| panic!("{sku}: {err:#}"));
+                }
+                if let Some(seen) = seen {
+                    assert_eq!(*seen.lock().unwrap(), [], "{sku}");
+                }
+            }
+        }
+
+        // A light that announces a change is asked what it shows, 3 s later
+        let state: StateHandle = Arc::new(State::new());
+        const ID: &str = "WA:TC:HE:D0:CH:AN:GE:01";
+        state.set_iot_client(iot.clone()).await;
+        let count = {
+            let mut device = state.device_mut("H6062", ID).await;
+            device.set_undoc_device_info(test_undoc_entry("H6062", ID), None);
+            device.note_mode_change()
+        };
+        let before = published.lock().unwrap().len();
+        state.request_status_after_mode_change(ID, count);
+        sleep(MODE_CHANGE_SETTLE + Duration::from_millis(500)).await;
+
+        let published = published.lock().unwrap();
+        assert_eq!(published.len(), before + 1);
+        assert!(before > models.len(), "only {before} questions");
+        for msg in published.iter() {
+            let is_question = msg["cmd"] == "status"
+                || msg["data"]["command"].as_array().is_some_and(|frames| {
+                    // Frames that read begin with aa, the others with 33 or 3a
+                    let reads = |frame: &JsonValue| {
+                        data_encoding::BASE64
+                            .decode(frame.as_str().unwrap().as_bytes())
+                            .unwrap()[0]
+                            == 0xaa
+                    };
+                    !frames.is_empty() && frames.iter().all(reads)
+                });
+            assert!(is_question, "{msg}");
+        }
+        let asked = asked.lock().unwrap();
+        assert!(!asked.is_empty());
+        for path in asked.iter() {
+            assert_eq!(path, "/router/api/v1/device/state");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_a_lamp_missed_over_the_lan_is_sent_again() {
+        const ID: &str = "H6:07:2M:IS:SE:D0:00:01";
+        let state: StateHandle = Arc::new(State::new());
+        let seen = lan_lamp(&state, "H6072", ID, "", 1).await;
+        let device = state.device_by_id(ID).await.unwrap();
+
+        // The first one is lost
+        state.device_set_color_rgb(&device, 1, 2, 3).await.unwrap();
+        let shown = state
+            .device_by_id(ID)
+            .await
+            .unwrap()
+            .device_state()
+            .unwrap();
+        assert_eq!(shown.color, DeviceColor { r: 1, g: 2, b: 3 });
+        let commands = std::mem::take(&mut *seen.lock().unwrap());
+        assert_eq!(commands.len(), 2, "{commands:?}");
+        assert_eq!(commands[0], commands[1]);
+
+        // These arrive, and go out once
+        state.device_set_brightness(&device, 40).await.unwrap();
+        state
+            .device_set_color_temperature(&device, 4000)
+            .await
+            .unwrap();
+        state.device_power_on(&device, false).await.unwrap();
+        let commands: Vec<String> = seen.lock().unwrap().iter().map(|c| c.0.clone()).collect();
+        assert_eq!(commands, ["brightness", "colorwc", "turn"]);
+    }
+
+    /// A light that is only reached through the Govee account, and what it is
+    /// sent. It has answered a command before.
+    async fn account_light(
+        state: &StateHandle,
+        id: &str,
+        repeat_missed: bool,
+    ) -> crate::service::iot::Published {
+        let client = mosquitto_rs::Client::with_id(&format!("g2m-{id}"), true).unwrap();
+        let (iot, published) = IotClient::recording_for_test(client);
+        // Never dropped: destroying a mosquitto client hangs on Windows GNU
+        // builds.
+        std::mem::forget(iot.clone());
+        state.set_iot_client(iot).await;
+        let mut device = state.device_mut("H6072", id).await;
+        device.set_undoc_device_info(test_undoc_entry("H6072", id), None);
+        device.set_iot_device_status(LanDeviceStatus {
+            on: true,
+            brightness: 100,
+            ..Default::default()
+        });
+        device.account_commands = AccountCommands::new(repeat_missed);
+        device
+            .account_commands
+            .sent(id, LampCommand::Power(true), "v_0".to_string(), false);
+        device.note_account_report(Some("v_0"), true);
+        published
+    }
+
+    /// The last message to the light: its command, value and transaction
+    fn last_sent(published: &crate::service::iot::Published) -> (String, JsonValue, String) {
+        let published = published.lock().unwrap();
+        let msg = published.last().expect("a message to the light");
+        let text = |key: &str| msg[key].as_str().unwrap().to_string();
+        (text("cmd"), msg["data"].clone(), text("transaction"))
+    }
+
+    async fn from_home_assistant(state: &StateHandle, id: &str, payload: &str) {
+        crate::service::hass::apply_light_command(payload, id, state)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_command_that_the_light_does_not_answer_is_sent_once_more() {
+        const ID: &str = "AC:C0:UN:TR:EP:EA:T0:01";
+        let state = Arc::new(State::new());
+        let published = account_light(&state, ID, true).await;
+
+        for (payload, cmd, value) in [
+            (
+                r#"{"state":"ON","brightness":20}"#,
+                "brightness",
+                serde_json::json!({"val": 20}),
+            ),
+            (r#"{"state":"OFF"}"#, "turn", serde_json::json!({"val": 0})),
+        ] {
+            published.lock().unwrap().clear();
+            from_home_assistant(&state, ID, payload).await;
+            let first = last_sent(&published);
+            assert_eq!((first.0.as_str(), &first.1), (cmd, &value));
+
+            assert!(!state.settle_account_command(ID, &first.2).await.unwrap());
+            assert_eq!(published.lock().unwrap().len(), 2);
+            let second = last_sent(&published);
+            assert_eq!((&second.0, &second.1), (&first.0, &first.1));
+            assert_ne!(second.2, first.2);
+
+            // After that the light is asked what it shows
+            assert!(state.settle_account_command(ID, &second.2).await.unwrap());
+            assert_eq!(published.lock().unwrap().len(), 2);
+        }
+
+        // An answered one is left at that
+        from_home_assistant(&state, ID, r#"{"state":"OFF"}"#).await;
+        let (_, _, transaction) = last_sent(&published);
+        state
+            .device_mut("H6072", ID)
+            .await
+            .note_account_report(Some(&transaction), true);
+        assert!(!state
+            .settle_account_command(ID, &transaction)
+            .await
+            .unwrap());
+        assert_eq!(published.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_command_is_left_alone_when_it_is_overtaken_or_the_setting_is_off() {
+        const ID: &str = "AC:C0:UN:TR:EP:EA:T0:02";
+        let state = Arc::new(State::new());
+        let published = account_light(&state, ID, true).await;
+        let dim = r#"{"state":"ON","brightness":20}"#;
+
+        from_home_assistant(&state, ID, dim).await;
+        let (_, _, transaction) = last_sent(&published);
+        // Such as a scene
+        drop(state.resolve_device_for_control_without_poll(ID).await);
+        assert!(state
+            .settle_account_command(ID, &transaction)
+            .await
+            .unwrap());
+        assert_eq!(published.lock().unwrap().len(), 1);
+
+        const OTHER: &str = "AC:C0:UN:TR:EP:EA:T0:03";
+        let published = account_light(&state, OTHER, false).await;
+        from_home_assistant(&state, OTHER, dim).await;
+        let (_, _, transaction) = last_sent(&published);
+        assert!(!state
+            .settle_account_command(OTHER, &transaction)
+            .await
+            .unwrap());
+        assert_eq!(published.lock().unwrap().len(), 1);
+        // But it is counted
+        let light = state.device_by_id(OTHER).await.unwrap();
+        assert_eq!(light.account_commands.answers().silent, 1);
+    }
+
+    /// The LAN may have delivered it and lost only the answer, so the account
+    /// gets it once, even where missed commands are repeated
+    #[tokio::test]
+    async fn a_command_that_the_lan_did_not_answer_goes_to_the_account_once() {
+        const ID: &str = "AC:C0:UN:TR:EP:EA:T0:05";
+        let state = Arc::new(State::new());
+        let published = account_light(&state, ID, true).await;
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        crate::lan_api::set_test_cmd_port(ID, sock.local_addr().unwrap().port());
+        state
+            .set_lan_client(LanClient::for_test(crate::lan_api::LanQueryPolicy {
+                attempts: 2,
+                initial_backoff: Duration::from_millis(20),
+            }))
+            .await;
+        state
+            .device_mut("H6072", ID)
+            .await
+            .set_lan_device(LanDevice {
+                sku: "H6072".to_string(),
+                ip: "127.0.0.1".parse().unwrap(),
+                ..test_lan_device(ID)
+            });
+
+        for (payload, cmd) in [
+            (r#"{"state":"ON","brightness":20}"#, "brightness"),
+            (r#"{"state":"OFF"}"#, "turn"),
+        ] {
+            published.lock().unwrap().clear();
+            from_home_assistant(&state, ID, payload).await;
+            let (sent, _, transaction) = last_sent(&published);
+            assert_eq!(sent, cmd);
+            state
+                .settle_account_command(ID, &transaction)
+                .await
+                .unwrap();
+            assert_eq!(published.lock().unwrap().len(), 1, "{cmd}");
+        }
+    }
+
+    /// From Home Assistant's command to what is shown after a poll that still
+    /// has the old value. fleshinachair/govee2mqtt-revived#85
+    #[tokio::test]
+    async fn a_scene_started_on_a_dark_light_outlives_a_late_poll() {
+        use axum::{routing::post, Json, Router};
+        const ID: &str = "SC:EN:EL:AT:EP:OL:L0:01";
+
+        let app = Router::new()
+            .route(
+                "/router/api/v1/device/control",
+                post(|Json(body): Json<JsonValue>| async move {
+                    let mut capability = body["payload"]["capability"].clone();
+                    capability["state"] = serde_json::json!({"status": "success"});
+                    Json(serde_json::json!({
+                        "requestId": "test", "code": 200, "msg": "success",
+                        "capability": capability,
+                    }))
+                }),
+            )
+            .route(
+                "/router/api/v1/device/state",
+                post(|| async {
+                    Json(serde_json::json!({
+                        "requestId": "test", "code": 200, "msg": "success",
+                        "payload": {"sku": "H6602", "device": ID, "capabilities": [{
+                            "type": "devices.capabilities.on_off",
+                            "instance": "powerSwitch",
+                            "state": {"value": 0},
+                        }]},
+                    }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let state = Arc::new(State::new());
+        state
+            .set_platform_client(GoveeApiClient::new_for_test("test-key", url))
+            .await;
+        state.device_mut("H6602", ID).await.set_http_device_info(
+            serde_json::from_value(serde_json::json!({
+                "sku": "H6602",
+                "device": ID,
+                "deviceName": "Sync box",
+                "type": "devices.types.light",
+                "capabilities": [{
+                    "type": "devices.capabilities.on_off",
+                    "instance": "powerSwitch",
+                    "parameters": {"dataType": "ENUM", "options": [
+                        {"name": "on", "value": 1}, {"name": "off", "value": 0}
+                    ]}
+                }, {
+                    "type": "devices.capabilities.mode",
+                    "instance": "lightScene",
+                    "parameters": {"dataType": "ENUM", "options": [
+                        {"name": "Aurora", "value": 7}
+                    ]}
+                }],
+            }))
+            .unwrap(),
+        );
+        let shown_after_poll = || async {
+            let device = state.device_by_id(ID).await.unwrap();
+            state.poll_platform_api(&device).await.unwrap();
+            let device = state.device_by_id(ID).await.unwrap();
+            let shown = device.device_state().unwrap();
+            (shown.on, shown.scene, device.awaits_scene_power())
+        };
+        assert_eq!(shown_after_poll().await, (false, None, false));
+
+        from_home_assistant(&state, ID, r#"{"state":"ON","effect":"Aurora"}"#).await;
+        assert_eq!(
+            shown_after_poll().await,
+            (true, Some("Aurora".to_string()), true)
+        );
+
+        from_home_assistant(&state, ID, r#"{"state":"OFF"}"#).await;
+        assert_eq!(shown_after_poll().await, (false, None, false));
+    }
+
+    #[tokio::test]
+    async fn a_light_that_goes_on_missing_commands_is_controlled_with_the_api_key() {
+        const ID: &str = "AC:C0:UN:TR:EP:EA:T0:04";
+        let state = Arc::new(State::new());
+        let published = account_light(&state, ID, true).await;
+        let (base_url, captured) = spawn_platform_control_mock().await;
+        state
+            .set_platform_client(GoveeApiClient::new_for_test("test-key", base_url))
+            .await;
+        {
+            let mut device = state.device_mut("H6072", ID).await;
+            device.set_http_device_info(
+                serde_json::from_value(serde_json::json!({
+                    "sku": "H6072",
+                    "device": ID,
+                    "deviceName": "Floor lamp",
+                    "type": "devices.types.light",
+                    "capabilities": [{
+                        "type": "devices.capabilities.on_off",
+                        "instance": "powerSwitch",
+                        "parameters": {"dataType": "ENUM", "options": [
+                            {"name": "on", "value": 1}, {"name": "off", "value": 0}
+                        ]}
+                    }],
+                }))
+                .unwrap(),
+            );
+        }
+        from_home_assistant(&state, ID, r#"{"state":"OFF"}"#).await;
+        assert_eq!(published.lock().unwrap().len(), 1);
+        assert_eq!(captured.lock().await.len(), 0);
+
+        state
+            .device_mut("H6072", ID)
+            .await
+            .account_commands
+            .missed(3, Default::default(), true, Instant::now())
+            .expect("it changes to the API key");
+        from_home_assistant(&state, ID, r#"{"state":"OFF"}"#).await;
+        assert_eq!(published.lock().unwrap().len(), 1);
+        assert_eq!(captured.lock().await.len(), 1);
     }
 
     #[test]
@@ -4871,6 +6159,43 @@ mod tests {
             None,
             "a failed refresh must not adopt a successful-refresh signature"
         );
+    }
+
+    #[tokio::test]
+    async fn scenes_without_their_diy_list_are_offered_until_it_is_back() {
+        let fixture = SceneCatalogFixture::new(&[], vec![]).await;
+        let (state, device) = state_with_scene_fixture(&fixture).await;
+        let scenes = || async { state.device_list_scenes(&device).await.unwrap() };
+
+        fixture.answer("scene-list", Some(&["Bonfire"])).await;
+        fixture.answer("scene-list-diy", None).await;
+        assert_eq!(scenes().await, ["Bonfire"]);
+        assert!(state.lacks_scenes(&device.id).await);
+
+        // No restart is needed once Govee sends it again
+        fixture.answer("scene-list-diy", Some(&["Mine"])).await;
+        assert_eq!(scenes().await, ["Bonfire", "Mine"]);
+        assert!(!state.lacks_scenes(&device.id).await);
+
+        // Changed metadata makes the bridge read the lists again. If one fails
+        // then, the whole catalog stays.
+        fixture.answer("scene-list-diy", None).await;
+        let mut info = fixture.info.clone();
+        let mut snapshot = info.capabilities[0].clone();
+        snapshot.instance = "snapshot".to_string();
+        info.capabilities.push(snapshot);
+        state
+            .device_mut(&device.sku, &device.id)
+            .await
+            .set_http_device_info(info);
+        for _ in 0..2 {
+            assert_eq!(scenes().await, ["Bonfire", "Mine"]);
+            assert!(state.lacks_scenes(&device.id).await);
+        }
+
+        fixture.answer("scene-list-diy", Some(&["Yours"])).await;
+        assert_eq!(scenes().await, ["Bonfire", "Yours"]);
+        assert!(!state.lacks_scenes(&device.id).await);
     }
 
     #[tokio::test]
@@ -5621,6 +6946,57 @@ mod tests {
             .await
             .unwrap());
         assert_no_datagram(&sock).await;
+    }
+
+    /// wez/govee2mqtt#442: a style from the Platform API makes an H6022 go dark
+    #[tokio::test]
+    async fn an_h6022_gets_its_music_style_without_the_platform_api() {
+        const ID: &str = "AA:BB:CC:DD:EE:FF:60:22";
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket");
+        crate::lan_api::set_test_cmd_port(ID, sock.local_addr().unwrap().port());
+        let state: StateHandle = Arc::new(State::new());
+        for sku in ["H6022", "H612F"] {
+            let mut device = Device::new(sku, ID);
+            assert_eq!(device.direct_music_style("Music: Rhythm"), None, "{sku}");
+            // The account is enough
+            device.set_undoc_device_info(test_undoc_entry(sku, ID), None);
+            assert!(device.direct_music_style("Music: Rhythm").is_some());
+            // It is not connected here, so the LAN stands in for it
+            device.set_lan_device(LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: ID.to_string(),
+                sku: sku.to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+            let effect = |name: &str| device.direct_music_style(name).unwrap();
+            let red = Some(DeviceColor { r: 255, g: 0, b: 0 });
+
+            let path = state
+                .send_music_style(&device, effect("Music: Rhythm"), 50, red)
+                .await
+                .unwrap();
+            assert_eq!(path, ScenePath::Lan);
+            let frame = |bytes: &[u8]| Base64HexBytes::with_bytes(bytes.to_vec()).base64();
+            assert_eq!(
+                recv_lan_pt_real(&sock).await,
+                frame(&[0x33, 0x05, 0x13, 0x03, 50, 0, 1, 255, 0, 0])
+            );
+            if sku == "H612F" {
+                state
+                    .send_music_style(&device, effect("Music: Shiny"), 25, red)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    recv_lan_pt_real(&sock).await,
+                    frame(&[0x33, 0x05, 0x13, 0x31, 25])
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -6494,6 +7870,47 @@ mod tests {
                 .is_err(),
             "refused no-IoT radar and indicator edits must emit zero LAN UDP packets"
         );
+    }
+
+    /// Without the account, a fan's oscillation goes out the way it always did,
+    /// and a switch that Govee does not list is refused
+    #[tokio::test]
+    async fn a_frame_switch_without_the_account() {
+        use crate::frame_switches::{frame_switch, OSCILLATION_INSTANCE};
+        const FAN_ID: &str = "AA:BB:CC:DD:EE:FF:71:07";
+
+        let (base_url, captured) = spawn_platform_control_mock().await;
+        let state: StateHandle = Arc::new(State::new());
+        state
+            .set_platform_client(crate::platform_api::GoveeApiClient::new_for_test(
+                "test-key", base_url,
+            ))
+            .await;
+        let device = |sku: &str, instance: &str| {
+            let mut device = Device::new(sku, FAN_ID);
+            device.set_http_device_info(HttpDeviceInfo {
+                sku: sku.to_string(),
+                device: FAN_ID.to_string(),
+                device_name: "Fixture".to_string(),
+                device_type: crate::platform_api::DeviceType::Fan,
+                capabilities: vec![platform_toggle_cap(instance)],
+            });
+            device
+        };
+
+        let switch = frame_switch("H7107", OSCILLATION_INSTANCE).unwrap();
+        state
+            .device_set_frame_switch(&device("H7107", OSCILLATION_INSTANCE), switch, true)
+            .await
+            .unwrap();
+        assert_eq!(captured.lock().await.len(), 1);
+
+        let switch = frame_switch("H7124", "displayToggle").unwrap();
+        let refused = state
+            .device_set_frame_switch(&device("H7124", "powerSwitch"), switch, true)
+            .await;
+        assert!(refused.is_err());
+        assert_eq!(captured.lock().await.len(), 1, "nothing more was sent");
     }
 
     /// On H1270, the Platform API acknowledges `mainLightToggle` /
@@ -7549,6 +8966,220 @@ mod tests {
             assert_eq!(other.batches_segments(), is_batched, "{sku}");
             assert_eq!(route(&other, true, &[0], false), cloud, "{sku}");
         }
+    }
+
+    /// wez/govee2mqtt#733: bulb 17 and up of an H7026 are set one by one, and
+    /// never through the Platform API, which would colour the whole string
+    #[tokio::test]
+    async fn the_far_bulbs_of_an_h7026_are_set_one_by_one() {
+        const ID: &str = "AA:BB:CC:DD:EE:FF:70:26";
+        let (base_url, captured) = spawn_platform_control_mock().await;
+        let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind ephemeral loopback UDP socket");
+        crate::lan_api::set_test_cmd_port(ID, sock.local_addr().unwrap().port());
+        let state: StateHandle = Arc::new(State::new());
+        state
+            .set_platform_client(GoveeApiClient::new_for_test("test-key", base_url))
+            .await;
+        let segments = |instance: &str, field: &str| {
+            serde_json::json!({
+                "type": "devices.capabilities.segment_color_setting",
+                "instance": instance,
+                "parameters": {"dataType": "STRUCT", "fields": [
+                    {"fieldName": "segment", "dataType": "Array", "required": true,
+                     "size": {"min": 1, "max": 30}, "elementRange": {"min": 0, "max": 29},
+                     "elementType": "INTEGER"},
+                    {"fieldName": field, "dataType": "INTEGER", "required": true,
+                     "range": {"min": 0, "max": 16777215, "precision": 1}}
+                ]}
+            })
+        };
+        let info: HttpDeviceInfo = serde_json::from_value(serde_json::json!({
+            "sku": "H7026",
+            "device": ID,
+            "deviceName": "String",
+            "type": "devices.types.light",
+            "capabilities": [
+                segments("segmentedColorRgb", "rgb"),
+                segments("segmentedBrightness", "brightness"),
+            ],
+        }))
+        .unwrap();
+        {
+            let mut string = state.device_mut("H7026", ID).await;
+            string.set_http_device_info(info);
+            assert_eq!(string.supports_segmented_rgb(), Some(0..30));
+            assert!(string.batches_segments() && string.needs_wide_mask(16));
+            string.set_lan_device(LanDevice {
+                ip: "127.0.0.1".parse().unwrap(),
+                device: ID.to_string(),
+                sku: "H7026".to_string(),
+                ble_version_hard: String::new(),
+                ble_version_soft: String::new(),
+                wifi_version_hard: String::new(),
+                wifi_version_soft: String::new(),
+            });
+        }
+        let wish = |segment, rgb, brightness| SegmentWish {
+            segment,
+            rgb,
+            brightness,
+        };
+        let frame = |segments: &[u32], rgb| {
+            crate::ble::encode_wide_segment_rgb(segments, rgb)
+                .unwrap()
+                .base64()
+        };
+
+        // Bulb 16 the way it always was, and 17 and 30 in one frame
+        let red = Some((255, 0, 0));
+        state
+            .send_segment_wishes(ID, &[15, 16, 29].map(|segment| wish(segment, red, None)))
+            .await
+            .unwrap();
+        assert_eq!(recv_lan_pt_real(&sock).await, frame(&[16, 29], (255, 0, 0)));
+        let sent = captured.lock().await.clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].pointer("/payload/capability/value/segment"),
+            Some(&serde_json::json!([15]))
+        );
+
+        // Dimmed by its colour, and one without a known colour is left alone
+        state
+            .send_segment_wishes(ID, &[wish(16, None, Some(20)), wish(17, None, Some(20))])
+            .await
+            .unwrap();
+        assert_eq!(recv_lan_pt_real(&sock).await, frame(&[16], (51, 0, 0)));
+        assert_no_datagram(&sock).await;
+
+        // The string reports what it shows. Its own colour is not dimmed twice,
+        // and one chosen in the Govee app counts.
+        let shows = |r: u8, g: u8| crate::ble::NotifySegmentColors {
+            page: 5,
+            segments: [(r, 0), (0, g), (0, 0), (0, 0)].map(|(r, g)| crate::ble::SegmentColor {
+                brightness: 100,
+                r,
+                g,
+                b: 0,
+            }),
+        };
+        state
+            .device_mut("H7026", ID)
+            .await
+            .set_segment_colors(&shows(51, 200));
+        state
+            .send_segment_wishes(ID, &[wish(16, None, Some(100)), wish(17, None, Some(50))])
+            .await
+            .unwrap();
+        assert_eq!(recv_lan_pt_real(&sock).await, frame(&[16], (255, 0, 0)));
+        assert_eq!(recv_lan_pt_real(&sock).await, frame(&[17], (0, 100, 0)));
+
+        // The other way in, and nothing more went to Govee's cloud
+        let string = state.device_by_id(ID).await.unwrap();
+        state
+            .device_set_segment_rgb(&string, 20, 1, 2, 3)
+            .await
+            .unwrap();
+        assert_eq!(recv_lan_pt_real(&sock).await, frame(&[20], (1, 2, 3)));
+        assert_eq!(captured.lock().await.len(), 1);
+
+        // A colour for the whole string changes them too
+        state.forget_wide_segments(&string).await;
+        let string = state.device_by_id(ID).await.unwrap();
+        assert_eq!(string.wide_segment(16), None);
+    }
+
+    /// wez/govee2mqtt#473: a light that is only expected to need the app's
+    /// frame gets it while the Govee account is connected
+    #[tokio::test]
+    async fn far_segments_of_other_lights_go_through_the_account_if_there_is_one() {
+        const ID: &str = "H7:02:BF:AR:SE:G0:00:01";
+        let (base_url, captured) = spawn_platform_control_mock().await;
+        // Never dropped: destroying a mosquitto client hangs on Windows builds
+        let state: std::mem::ManuallyDrop<StateHandle> =
+            std::mem::ManuallyDrop::new(Arc::new(State::new()));
+        state
+            .set_platform_client(GoveeApiClient::new_for_test("test-key", base_url))
+            .await;
+        let segments = |instance: &str, field: &str| {
+            serde_json::json!({
+                "type": "devices.capabilities.segment_color_setting",
+                "instance": instance,
+                "parameters": {"dataType": "STRUCT", "fields": [
+                    {"fieldName": "segment", "dataType": "Array", "required": true,
+                     "size": {"min": 1, "max": 30}, "elementRange": {"min": 0, "max": 29},
+                     "elementType": "INTEGER"},
+                    {"fieldName": field, "dataType": "INTEGER", "required": true,
+                     "range": {"min": 0, "max": 16777215, "precision": 1}}
+                ]}
+            })
+        };
+        let info: HttpDeviceInfo = serde_json::from_value(serde_json::json!({
+            "sku": "H702B",
+            "device": ID,
+            "deviceName": "String",
+            "type": "devices.types.light",
+            "capabilities": [
+                segments("segmentedColorRgb", "rgb"),
+                segments("segmentedBrightness", "brightness"),
+            ],
+        }))
+        .unwrap();
+        {
+            let mut string = state.device_mut("H702B", ID).await;
+            string.set_http_device_info(info);
+            string.set_undoc_device_info(test_undoc_entry("H702B", ID), None);
+        }
+        let colour = SegmentWish {
+            segment: 20,
+            rgb: Some((255, 0, 0)),
+            brightness: None,
+        };
+        let dimmed = SegmentWish {
+            segment: 20,
+            rgb: None,
+            brightness: Some(20),
+        };
+
+        // No account: the way it always was
+        state.send_segment_wishes(ID, &[colour]).await.unwrap();
+        let sent = captured.lock().await.clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].pointer("/payload/capability/value/segment"),
+            Some(&serde_json::json!([20]))
+        );
+
+        let client = mosquitto_rs::Client::with_id("g2m-far-segments-test", true).unwrap();
+        let (iot, connected) = IotClient::for_test(client);
+        state.set_iot_client(iot).await;
+        let string = state.device_by_id(ID).await.unwrap();
+        assert!(state.goes_wide(&string, &colour).await);
+        let near = SegmentWish {
+            segment: 15,
+            ..colour
+        };
+        assert!(!state.goes_wide(&string, &near).await);
+
+        // There is no colour to dim yet
+        assert!(!state.goes_wide(&string, &dimmed).await);
+        let red = crate::ble::SegmentColor {
+            brightness: 100,
+            r: 255,
+            g: 0,
+            b: 0,
+        };
+        state
+            .device_mut("H702B", ID)
+            .await
+            .note_sent_wide_segment(20, red, Instant::now());
+        let string = state.device_by_id(ID).await.unwrap();
+        assert!(state.goes_wide(&string, &dimmed).await);
+
+        connected.store(false, Ordering::SeqCst);
+        assert!(!state.goes_wide(&string, &colour).await);
     }
 
     /// Without the Platform API, what the lamp missed is sent over the LAN

@@ -2,21 +2,27 @@ use crate::ble::{
     ButtonIndicatorConfig, H2800RadarConfig, LightModeReport, NotifyElementState,
     NotifyEnergyMonitoring, NotifyFanState, NotifyFloorLampLights,
     NotifyHumidifierNightlightParams, NotifyKettleBaseStatus, NotifyKettleHeatingState,
-    NotifyKettleKeepWarm, NotifyRiceCookerProgramParams, NotifySegmentColors, NotifyTankWater,
-    NotifyZoneState, SegmentColor, SegmentRgbLayout, ZoneToggle, CEILING_FAN_SKUS,
+    NotifyKettleKeepWarm, NotifyOscillation, NotifyRiceCookerProgramParams, NotifySegmentColors,
+    NotifyTankWater, NotifyZoneState, SegmentColor, SegmentRgbLayout, ZoneToggle, CEILING_FAN_SKUS,
     GRADIENT_TOGGLE_INSTANCE,
 };
 use crate::commands::serve::POLL_INTERVAL;
+use crate::frame_switches::OSCILLATION_INSTANCE;
 use crate::lamp_painting::{VibrantSlot, DEFAULT_SLOTS, VIBRANT_SLOTS};
 use crate::lamp_parts::PartState;
 use crate::lan_api::{DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice};
+use crate::light_bars::{LightBar, LitBars};
+use crate::music::{DirectStyle, StyleRoute};
 use crate::platform_api::{
     DeviceCapability, DeviceCapabilityState, DeviceParameters, DeviceType, HttpDeviceInfo,
     HttpDeviceState,
 };
+use crate::service::account_commands::{AccountCommands, Remedy, API_KEY_FOR};
 use crate::service::command_check::{CommandChecks, Route, Setting};
+use crate::service::outside_changes::OutsideChanges;
 use crate::service::quirks::{
-    resolve_quirk, LocalSegmentProtocol, Quirk, ZoneLightSpec, BULB, DEFAULT_COLOR_TEMP_RANGE,
+    known_segment_count, known_wide_segments_from, resolve_quirk, LocalSegmentProtocol, Quirk,
+    ZoneLightSpec, BULB, DEFAULT_COLOR_TEMP_RANGE,
 };
 use crate::service::segment_batch::{SegmentRequest, SegmentSetting};
 use crate::service::segment_resend::{MissedSegments, SentSegments};
@@ -25,7 +31,7 @@ use crate::service::toggle_requests::{Request, ToggleRequests};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
@@ -41,6 +47,10 @@ pub(crate) const SOLID_COLOUR_MODE: u8 = 0x15;
 
 /// How many of the H6079's segments are on its pillar; the rest are its base
 const FLOOR_LAMP_PILLAR_SEGMENTS: u32 = 9;
+
+/// How many segments of a light the Platform API can set one by one, going by
+/// the lights it failed on, see `Device::needs_wide_mask`
+const PLATFORM_SEGMENTS: u32 = 16;
 
 /// What keeps a segment dark, see `Device::segment_wake`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +69,10 @@ pub const ZONE_LIGHT_POSITIONS: usize = 17;
 /// (such as H6159) or device ID, separated by commas. Some older lights
 /// accept those commands and ignore them.
 const NO_IOT_CONTROL_ENV_VAR: &str = "GOVEE_NO_IOT_CONTROL";
+
+/// Where the log sends the owner of a light that ignores commands
+const LIGHT_SETTINGS_URL: &str = "https://github.com/fleshinachair/govee2mqtt-revived/\
+     blob/main/docs/CONFIG.md#lights-that-ignore-commands";
 
 /// How a lamp that does not report its brightness as a percentage does so, to
 /// both the Platform API and AWS IoT
@@ -261,6 +275,13 @@ pub struct PendingPlatformControl {
 /// (wez/govee2mqtt#695).
 const PENDING_CONTROL_WINDOW_SECS: i64 = 25;
 
+/// Whether a Platform API state reply calls the device offline
+fn says_offline(state: &HttpDeviceState) -> bool {
+    state
+        .capability_by_instance("online")
+        .is_some_and(|cap| cap.state.pointer("/value") == Some(&false.into()))
+}
+
 /// Per-zone on/off state for 3-zone fixtures such as the H2800.
 ///
 /// Each zone is tracked independently as `Option<bool>` so an optimistic LAN
@@ -376,6 +397,11 @@ pub struct Device {
 
     /// Whether this light did what it was told
     pub command_checks: CommandChecks,
+    /// Whether something else than the bridge switched this light
+    pub outside_changes: OutsideChanges,
+    /// The same for what is sent through the Govee account, and what is done
+    /// about it
+    pub account_commands: AccountCommands,
     /// What its extra switches were last told
     toggle_requests: ToggleRequests,
 
@@ -407,6 +433,8 @@ pub struct Device {
     pub element_state: Option<NotifyElementState>,
     /// Last reported base and pillar lights of an H6079
     pub floor_lamp_lights: Option<NotifyFloorLampLights>,
+    /// Which bars a pair of light bars last reported as lit
+    pub lit_bars: Option<LitBars>,
     /// Last reported or optimistically toggled 3-zone states (`aa 36`)
     pub zone_state: ZoneState,
     /// True once `zone_state` has been confirmed by an IoT `aa 36` report
@@ -421,6 +449,9 @@ pub struct Device {
     /// Last known colour of each zone light position (`aa a5` reports, or what
     /// the bridge itself last set)
     segment_colors: [Option<SegmentColor>; ZONE_LIGHT_POSITIONS],
+    /// The colours of the segments that take no brightness of their own, before
+    /// they were dimmed, and when the bridge set them. See `needs_wide_mask`.
+    wide_segments: BTreeMap<u32, (SegmentColor, Option<Instant>)>,
     /// Segment commands sent through Govee's cloud that the lamp's own report
     /// has not confirmed yet, see `take_missed_segments`
     sent_segments: SentSegments,
@@ -428,6 +459,9 @@ pub struct Device {
     /// never reports it.
     zone_kelvin: Vec<(&'static str, u32)>,
     pub target_humidity_percent: Option<u8>,
+    /// The oscillation of a tower fan, as it last reported it over AWS IoT,
+    /// and when
+    oscillation: Option<(NotifyOscillation, Instant)>,
     /// The fan of an H1310/H1370, as it last reported it over AWS IoT
     pub fan_state: Option<NotifyFanState>,
     /// The speed a ceiling fan was last told, until it confirms it
@@ -447,6 +481,7 @@ pub struct Device {
     /// Whether an H7145's tank is empty, as its last status report said
     pub tank_water: Option<NotifyTankWater>,
     pub last_tank_water_poll: Option<DateTime<Utc>>,
+    pub last_scene_poll: Option<DateTime<Utc>>,
     /// When the kettle was last seen going from off its base to on it.
     /// Only known once that transition has been observed while running.
     pub kettle_placed_on_base: Option<DateTime<Utc>>,
@@ -504,6 +539,11 @@ pub struct Device {
     reported_light_mode: Option<LightModeReport>,
     /// When the bridge last set or cleared the scene itself
     scene_commanded: Option<Instant>,
+    /// When the bridge started a scene, until the light is switched off. See
+    /// `keep_scene_through_late_off`.
+    scene_started: Option<Instant>,
+    /// Whether the last Platform API state contradicted that scene
+    awaits_scene_power: bool,
     /// A scene to start again, when that was decided, and the control
     /// generation of the command that decided it. See
     /// `State::restore_scene_after_zone_change`.
@@ -650,6 +690,9 @@ const PT_REAL_STATUS_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds
 /// Govee's service does not carry an H7145's tank report, so the device itself
 /// is asked this often
 const TANK_WATER_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(60);
+/// A scene picked in the Govee app over Bluetooth is not announced, and the
+/// Platform API does not name it, so the light itself is asked this often
+const SCENE_POLL_INTERVAL: chrono::Duration = chrono::Duration::seconds(60);
 /// How long a motion settings (`aa 47 01`) readback is trusted before a write
 /// from Home Assistant reads the frame again. A change made in the Govee app
 /// over Bluetooth never reaches the bridge, so this bounds how old a copy can
@@ -726,6 +769,7 @@ impl Device {
         Self {
             sku: sku.into(),
             id: id.into(),
+            account_commands: AccountCommands::from_settings(),
             ..Self::default()
         }
     }
@@ -875,6 +919,39 @@ impl Device {
     /// Whether another report is needed to tell if a switch followed
     pub fn has_unsettled_toggle(&self) -> bool {
         self.toggle_requests.is_any_unsettled(Instant::now())
+    }
+
+    /// Records what a tower fan reports about its oscillation. The arc of a
+    /// report that has none is kept, to be given back with the next "on".
+    pub fn set_oscillation(&mut self, mut report: NotifyOscillation) {
+        self.note_toggle_report(OSCILLATION_INSTANCE, report.on);
+        if report.arc == [0; 4] {
+            report.arc = self.oscillation_arc().unwrap_or_default();
+        }
+        self.oscillation = Some((report, Instant::now()));
+    }
+
+    /// The Platform API also says whether a fan oscillates, but late. It counts
+    /// once the fan's own report is older than that delay, as after a change
+    /// made while the account connection was down.
+    fn note_platform_oscillation(&mut self, on: bool, now: Instant) {
+        if let Some((report, at)) = self.oscillation.as_mut() {
+            let age = now.saturating_duration_since(*at);
+            if age.as_secs() >= PENDING_CONTROL_WINDOW_SECS.unsigned_abs() {
+                report.on = on;
+            }
+        }
+    }
+
+    /// `None` until the fan has reported it over AWS IoT
+    pub fn oscillation(&self) -> Option<bool> {
+        self.oscillation.map(|(report, _)| report.on)
+    }
+
+    pub fn oscillation_arc(&self) -> Option<[u8; 4]> {
+        self.oscillation
+            .map(|(report, _)| report.arc)
+            .filter(|arc| *arc != [0; 4])
     }
 
     pub fn set_fan_state(&mut self, report: NotifyFanState) {
@@ -1098,6 +1175,33 @@ impl Device {
         }
     }
 
+    pub fn set_lit_bars(&mut self, bars: LitBars) {
+        for bar in LightBar::ALL {
+            self.note_toggle_report(bar.instance(), bars.get(bar));
+        }
+        self.lit_bars = Some(bars);
+    }
+
+    /// Which bars to light so that `bar` goes on or off and the other one stays
+    /// as it is
+    pub fn lit_bars_after(&self, bar: LightBar, on: bool) -> LitBars {
+        if self.device_state().is_some_and(|state| !state.on) {
+            return LitBars::default().with(bar, on);
+        }
+        let mut now = self.lit_bars.unwrap_or(LitBars::BOTH);
+        for bar in LightBar::ALL {
+            if let Some(on) = self.requested_toggle(bar.instance()) {
+                now = now.with(bar, on);
+            }
+        }
+        // A lamp that is on has something lit: this is from before it was
+        // switched on, which lights both
+        if now.is_dark() {
+            now = LitBars::BOTH;
+        }
+        now.with(bar, on)
+    }
+
     pub fn set_zone_state(&mut self, zones: NotifyZoneState) {
         for (zone, on) in [
             (ZoneToggle::Ambient, zones.ambient),
@@ -1142,6 +1246,9 @@ impl Device {
                 .and_then(|index| self.segment_colors.get_mut(index))
             {
                 *slot = Some(color);
+            }
+            if self.needs_wide_mask(position) {
+                self.note_reported_wide_segment(position, color, Instant::now());
             }
         }
         // Only a zone this page reports: another page leaves an older colour
@@ -1237,6 +1344,66 @@ impl Device {
             self.assume_sent_segments(&[*segment], *setting);
         }
         (!missed.settings.is_empty()).then_some(missed)
+    }
+
+    /// Whether the Platform API cannot set this segment alone: it changes the
+    /// whole light, or does nothing. Such a segment is given a colour with a
+    /// frame that has room for 32 of them, and its brightness by dimming the
+    /// colour, as the frame for a brightness has not been tried on it.
+    pub fn needs_wide_mask(&self, segment: u32) -> bool {
+        known_wide_segments_from(&self.sku)
+            .or_else(|| self.expected_wide_segments_from())
+            .is_some_and(|first| segment >= first)
+    }
+
+    /// Every light with more than 16 segments that somebody reported on has
+    /// this fault (H7026, H7038, H702B and H705D: wez/govee2mqtt#733, #473 and
+    /// #701), so the others are expected to have it as well. Not one that
+    /// has its own way over the LAN, or more segments than the frame can name.
+    /// Nor one where Govee's two numbers disagree, as it is not known how many
+    /// segments that has.
+    fn expected_wide_segments_from(&self) -> Option<u32> {
+        if self.local_segment_protocol().is_some() {
+            return None;
+        }
+        let info = self.http_device_info.as_ref()?;
+        let count = info.supports_segmented_rgb()?.end;
+        let is_listed = info.last_listed_segment()?.checked_add(1)? == count;
+        let fits = (PLATFORM_SEGMENTS + 1..=crate::ble::WIDE_MASK_SEGMENTS).contains(&count);
+        (is_listed && fits).then_some(PLATFORM_SEGMENTS)
+    }
+
+    /// The colour of such a segment, before it was dimmed. `None` until it was
+    /// set or reported.
+    pub fn wide_segment(&self, segment: u32) -> Option<SegmentColor> {
+        self.wide_segments.get(&segment).map(|(color, _)| *color)
+    }
+
+    pub fn note_sent_wide_segment(&mut self, segment: u32, color: SegmentColor, now: Instant) {
+        self.wide_segments.insert(segment, (color, Some(now)));
+    }
+
+    /// The light reports the dimmed colour, which must not be dimmed again, and
+    /// for a moment perhaps the one from before the last command
+    fn note_reported_wide_segment(&mut self, segment: u32, reported: SegmentColor, now: Instant) {
+        if let Some((color, sent)) = self.wide_segments.get(&segment) {
+            let is_ours = color.dimmed() == (reported.r, reported.g, reported.b);
+            let is_early =
+                sent.is_some_and(|at| now.saturating_duration_since(at) < SCENE_COMMAND_SETTLE);
+            if is_ours || is_early {
+                return;
+            }
+        }
+        let color = SegmentColor {
+            brightness: 100,
+            ..reported
+        };
+        self.wide_segments.insert(segment, (color, None));
+    }
+
+    /// The whole light was given something else to show
+    pub fn forget_wide_segments(&mut self) {
+        self.wide_segments.clear();
     }
 
     /// Records what a segment request set, for a lamp whose segments are shown
@@ -1413,6 +1580,37 @@ impl Device {
 
     pub fn set_last_tank_water_poll(&mut self) {
         self.last_tank_water_poll.replace(Utc::now());
+    }
+
+    /// Whether this light only says which scene it is playing when it is asked
+    /// for its status over AWS IoT. Seen on an H6602: its regular poll goes to
+    /// the Platform API, which leaves the scene out.
+    pub fn reports_scene_when_asked(&self) -> bool {
+        self.sku == "H6602"
+    }
+
+    pub fn scene_poll_due(&self) -> bool {
+        self.reports_scene_when_asked()
+            && self
+                .last_scene_poll
+                .is_none_or(|last| Utc::now() - last >= SCENE_POLL_INTERVAL)
+    }
+
+    pub fn set_last_scene_poll(&mut self) {
+        self.last_scene_poll.replace(Utc::now());
+    }
+
+    /// The age of this decides when the regular poll is due. For most devices
+    /// it is the newest state of any source. One that is itself asked every
+    /// minute always has a new state, which would put off the Platform API
+    /// poll for good, and with it all that only that API reports. There the
+    /// Platform API's own state counts.
+    pub fn regular_poll_updated(&self) -> Option<DateTime<Utc>> {
+        let is_asked_every_minute = self.reports_tank_water() || self.reports_scene_when_asked();
+        if is_asked_every_minute && self.needs_platform_poll() {
+            return self.last_http_device_state_update;
+        }
+        self.device_state().map(|state| state.updated)
     }
 
     pub fn set_kettle_base_status(&mut self, status: NotifyKettleBaseStatus) {
@@ -1647,14 +1845,45 @@ impl Device {
     /// light reports next. Groups report nothing, and the brightness of any
     /// other device is not always its own.
     pub fn note_command(&mut self, route: Route, setting: Setting) {
+        self.outside_changes.commanded(Utc::now());
         if self.device_type() == DeviceType::Light {
             self.command_checks.sent(route, setting, Instant::now());
+        }
+        if matches!(setting, Setting::Power(false) | Setting::Brightness(0)) {
+            self.scene_started = None;
+        }
+        // Switching the lamp changes both of its bars, whatever they were told
+        if matches!(setting, Setting::Power(_)) {
+            for bar in LightBar::ALL {
+                self.toggle_requests.forget(bar.instance());
+            }
+        }
+    }
+
+    /// Says so in the log when something else than the bridge has switched the
+    /// light. Call this with what the light reports before that is stored.
+    pub(crate) fn note_power_report(&mut self, on: bool, route: Route) {
+        if self.device_type() != DeviceType::Light {
+            return;
+        }
+        let Some(before) = self.device_state().filter(|state| state.on_known) else {
+            return;
+        };
+        let before = (before.on, before.updated);
+        if self.outside_changes.reported(on, before, Utc::now()) {
+            log::info!(
+                "{self} was switched {}, but not by this bridge (reported over {route})",
+                if on { "on" } else { "off" }
+            );
         }
     }
 
     /// Compares what the light itself just reported with the last commands
     pub(crate) fn check_commands(&mut self, on: Option<bool>, percent: Option<u8>) {
-        for missed in self.command_checks.reported(on, percent, Instant::now()) {
+        let now = Instant::now();
+        let mut missed_by_account = false;
+        for missed in self.command_checks.reported(on, percent, now) {
+            missed_by_account |= missed.route == Route::Iot;
             log::info!(
                 "{self} was told {} over {}, but reports {}. If nothing else changed it \
                  since, the light ignored the command",
@@ -1663,11 +1892,61 @@ impl Device {
                 missed.reported
             );
         }
+        if missed_by_account {
+            self.remedy_account_misses(now);
+        }
+    }
+
+    fn remedy_account_misses(&mut self, now: Instant) {
+        let in_a_row = self.command_checks.account_misses_in_a_row();
+        let tally = self.command_checks.account_tally();
+        let has_api_key = self.http_device_info.is_some();
+        match self
+            .account_commands
+            .missed(in_a_row, tally, has_api_key, now)
+        {
+            Some(Remedy::UseApiKey) => log::warn!(
+                "{self} did not follow {in_a_row} commands in a row that went through the \
+                 Govee account. Its commands use the API key for the next {} hours",
+                API_KEY_FOR.as_secs() / 3600
+            ),
+            Some(Remedy::SuggestSetting) => log::warn!(
+                "{self} did not follow {} of {} commands that went through the Govee \
+                 account. If it does not react at times, turn on the setting \
+                 repeat_missed_commands (GOVEE_REPEAT_MISSED_COMMANDS=true): {LIGHT_SETTINGS_URL}",
+                tally.not_followed,
+                tally.followed.saturating_add(tally.not_followed)
+            ),
+            Some(Remedy::SuggestApiKey) => log::warn!(
+                "{self} did not follow {in_a_row} commands in a row that went through the \
+                 Govee account. With a Govee API key they could go another way: \
+                 {LIGHT_SETTINGS_URL}"
+            ),
+            None => {}
+        }
+    }
+
+    /// Takes note of a message from the device over the Govee account.
+    /// `says_what_it_shows` is whether it has its power, brightness or colour.
+    pub(crate) fn note_account_report(
+        &mut self,
+        transaction: Option<&str>,
+        says_what_it_shows: bool,
+    ) {
+        self.account_commands
+            .reported(&self.id, transaction, says_what_it_shows);
+    }
+
+    /// Whether this light goes on missing what is sent through the Govee
+    /// account, so that the API key is used for now
+    pub fn uses_api_key_for_now(&self) -> bool {
+        self.account_commands.prefers_api_key(Instant::now())
     }
 
     /// Update the LAN device status information with what the device reported
     pub fn set_lan_device_status(&mut self, status: LanDeviceStatus) -> bool {
         self.check_commands(Some(status.on), Some(status.brightness));
+        self.note_power_report(status.on, Route::Lan);
         self.store_lan_device_status(status)
     }
 
@@ -1840,9 +2119,17 @@ impl Device {
             self.reported_brightness_percent(value, BrightnessSource::Platform)
         });
         self.check_commands(on, percent);
+        // A light that reports by itself is not judged by this late answer
+        let reports_itself = self.lan_device_status.is_some() || self.iot_device_status.is_some();
+        if let Some(on) = on.filter(|_| !reports_itself && !says_offline(&state)) {
+            self.note_power_report(on, Route::Platform);
+        }
         for cap in &state.capabilities {
             if let Some(value) = cap.state.pointer("/value").and_then(|v| v.as_i64()) {
                 self.note_toggle_report(&cap.instance, value != 0);
+                if cap.instance == OSCILLATION_INSTANCE {
+                    self.note_platform_oscillation(value != 0, Instant::now());
+                }
             }
         }
         if let Some(pending) = self.pending_platform_control.clone() {
@@ -1870,9 +2157,81 @@ impl Device {
                 }
             }
         }
+        self.keep_scene_through_late_off(&mut state);
+        if self.leaves_out_known_power(&state) {
+            log::info!("The Platform API state for {self} leaves out whether it is on");
+            self.merge_http_device_state(state);
+            return;
+        }
         self.http_device_state.replace(state);
         self.last_http_device_state_update.replace(Utc::now());
         self.clear_scene_if_light_powered_off(self.compute_http_device_state());
+    }
+
+    /// Whether a state reply of the Platform API is incomplete: it does not
+    /// mention the power, which an earlier one did. A power that is not known
+    /// is shown as off, so taking such a reply as the whole state would switch
+    /// a lit light off in Home Assistant. A device that Govee calls offline
+    /// goes on being shown as off.
+    fn leaves_out_known_power(&self, state: &HttpDeviceState) -> bool {
+        let was_known = self
+            .get_state_capability_by_instance("powerSwitch")
+            .is_some_and(|cap| cap.state.pointer("/value").is_some_and(|v| v.is_u64()));
+        was_known && !says_offline(state) && state.capability_by_instance("powerSwitch").is_none()
+    }
+
+    /// A scene switches the light on, which the Platform API can take several
+    /// seconds to report. Its "off" just after the bridge started one is taken
+    /// for such a late answer: it would end the scene, whose name no later
+    /// report brings back. Not once the light has been switched off since, by
+    /// the bridge or as far as the LAN or AWS IoT tell.
+    fn keep_scene_through_late_off(&mut self, state: &mut HttpDeviceState) {
+        let just_started = self.device_type() == DeviceType::Light
+            && self
+                .scene_started
+                .is_some_and(|at| at.elapsed().as_secs() < PENDING_CONTROL_WINDOW_SECS as u64);
+        let is_offline = says_offline(state);
+        let Some(power) = state
+            .capabilities
+            .iter_mut()
+            .find(|cap| cap.instance == "powerSwitch")
+        else {
+            return;
+        };
+        let is_off = power.state.pointer("/value").and_then(|v| v.as_u64()) == Some(0);
+        self.awaits_scene_power = just_started && is_off && !is_offline;
+        if self.awaits_scene_power {
+            log::info!(
+                "Platform API state for {self} says it is off, but a scene has just been \
+                 started; keeping it on until a later answer"
+            );
+            power.state = serde_json::json!({ "value": 1 });
+        }
+    }
+
+    /// Whether another Platform API state is needed to tell if the light is on
+    /// after a scene was started
+    pub fn awaits_scene_power(&self) -> bool {
+        self.awaits_scene_power
+    }
+
+    /// Takes over what an incomplete reply does mention. The rest keeps its
+    /// last known value, and the state its time, so that a newer report over
+    /// the LAN or AWS IoT still counts for more.
+    fn merge_http_device_state(&mut self, state: HttpDeviceState) {
+        let Some(known) = &mut self.http_device_state else {
+            return;
+        };
+        for cap in state.capabilities {
+            let known_cap = known
+                .capabilities
+                .iter_mut()
+                .find(|c| c.instance.eq_ignore_ascii_case(&cap.instance));
+            match known_cap {
+                Some(known_cap) => *known_cap = cap,
+                None => known.capabilities.push(cap),
+            }
+        }
     }
 
     /// Apply a control request that the Platform API reported as
@@ -2218,7 +2577,9 @@ impl Device {
         self.effect_speed = None;
         self.scene_from_report = false;
         self.reported_light_mode = None;
-        self.scene_commanded = Some(Instant::now());
+        let now = Instant::now();
+        self.scene_commanded = Some(now);
+        self.scene_started = scene.is_some().then_some(now);
         self.pending_scene_restore = None;
     }
 
@@ -2368,11 +2729,14 @@ impl Device {
         self.effect_speed = Some(percent.min(100));
     }
 
-    /// The music style an effect name (`Music: <style>`) switches on over LAN,
-    /// if this device can do that and is reachable there
-    pub fn lan_music_style(&self, effect: &str) -> Option<&'static crate::music::MusicStyle> {
-        self.lan_device.as_ref()?;
-        crate::music::music_style_for_lan(&self.sku, effect.strip_prefix("Music: ")?)
+    /// The music style that an effect name (`Music: <style>`) stands for, if
+    /// this device takes it without the Platform API and can be reached that way
+    pub fn direct_music_style(&self, effect: &str) -> Option<DirectStyle> {
+        let found = crate::music::direct_music_style(&self.sku, effect.strip_prefix("Music: ")?)?;
+        let has_account = self.has_iot_topic() && self.iot_control_allowed();
+        let is_reachable =
+            self.lan_device.is_some() || (found.route == StyleRoute::AccountFirst && has_account);
+        is_reachable.then_some(found)
     }
 
     /// The `Music: <style>` effect this device offers for a reported style
@@ -2440,6 +2804,7 @@ impl Device {
             self.effect_speed = None;
             self.pending_scene_restore = None;
             self.scene_from_report = false;
+            self.scene_started = None;
             // A light goes on reporting its last scene while it is off
             self.reported_light_mode.take();
         }
@@ -2458,7 +2823,7 @@ impl Device {
     /// Indicate whether we require the platform API data in order
     /// to correctly report the device
     pub fn needs_platform_poll(&self) -> bool {
-        if !self.iot_api_supported() {
+        if !self.iot_api_supported() || self.uses_api_key_for_now() {
             return true;
         }
 
@@ -2477,7 +2842,7 @@ impl Device {
     }
 
     pub fn pollable_via_iot(&self) -> bool {
-        if !self.iot_api_supported() {
+        if !self.iot_api_supported() || self.uses_api_key_for_now() {
             return false;
         }
         let device_type = self.device_type();
@@ -2627,10 +2992,15 @@ impl Device {
                 .any(|entry| entry.trim().to_lowercase() == name.to_lowercase())
     }
 
-    pub fn iot_api_supported(&self) -> bool {
-        if std::env::var(NO_IOT_CONTROL_ENV_VAR)
+    /// Whether the user lets the bridge control this device through the Govee
+    /// account
+    pub fn iot_control_allowed(&self) -> bool {
+        !std::env::var(NO_IOT_CONTROL_ENV_VAR)
             .is_ok_and(|list| is_listed_device(&list, &self.sku, &self.id))
-        {
+    }
+
+    pub fn iot_api_supported(&self) -> bool {
+        if !self.iot_control_allowed() {
             return false;
         }
 
@@ -2751,10 +3121,7 @@ impl Device {
 
     /// What Govee reports, corrected for models where it is known to be wrong
     fn known_segments(&self) -> Option<std::ops::Range<u32>> {
-        let known = self
-            .resolve_quirk()
-            .and_then(|quirk| quirk.segment_count_override);
-        with_segment_count(self.reported_segments(), known)
+        with_segment_count(self.reported_segments(), known_segment_count(&self.sku))
     }
 
     /// The count given for this device. An entry naming the device itself
@@ -2837,6 +3204,19 @@ mod test {
         device.hardware_settings.radar_config_read_at =
             Some(super::Utc::now() - chrono::Duration::seconds(70));
         assert!(device.radar_config_refresh_due());
+    }
+
+    #[test]
+    fn scene_poll_due_after_a_minute_and_only_for_an_h6602() {
+        let mut device = super::Device::new("H6602", "AA:BB:CC:DD:EE:FF:11:22");
+        assert!(device.scene_poll_due());
+        device.set_last_scene_poll();
+        assert!(!device.scene_poll_due());
+        device.last_scene_poll = Some(super::Utc::now() - chrono::Duration::seconds(70));
+        assert!(device.scene_poll_due());
+
+        let other = super::Device::new("H6046", "AA:BB:CC:DD:EE:FF:11:22");
+        assert!(!other.scene_poll_due());
     }
 
     fn power_state(value: u32) -> HttpDeviceState {
@@ -3175,6 +3555,37 @@ mod test {
         assert_eq!(lamp.requested_toggle("backgroundLightToggle"), None);
     }
 
+    #[test]
+    fn a_tower_fan_shows_its_own_oscillation_report_before_the_late_one() {
+        let report = |on, arc| NotifyOscillation { on, arc };
+        let arc = [0x03, 0x32, 0x03, 0xe8];
+        let mut fan = Device::new("H7107", "AA:BB:CC:DD:EE:FF:71:07");
+        assert_eq!((fan.oscillation(), fan.oscillation_arc()), (None, None));
+
+        fan.set_oscillation(report(true, arc));
+        assert_eq!(fan.oscillation(), Some(true));
+        assert_eq!(fan.oscillation_arc(), Some(arc));
+        // A report without an arc does not lose the one it had
+        fan.set_oscillation(report(false, [0; 4]));
+        assert_eq!(fan.oscillation(), Some(false));
+        assert_eq!(fan.oscillation_arc(), Some(arc));
+
+        // Govee's cloud lags behind by some seconds, but knows better than a
+        // report from long ago
+        let now = Instant::now();
+        fan.note_platform_oscillation(true, now);
+        assert_eq!(fan.oscillation(), Some(false));
+        fan.note_platform_oscillation(true, now + Duration::from_secs(60));
+        assert_eq!(fan.oscillation(), Some(true));
+
+        // A command counts until the fan confirms it
+        fan.note_toggle_request(OSCILLATION_INSTANCE, false);
+        fan.set_oscillation(report(true, arc));
+        assert_eq!(fan.requested_toggle(OSCILLATION_INSTANCE), Some(false));
+        fan.set_oscillation(report(false, arc));
+        assert_eq!(fan.requested_toggle(OSCILLATION_INSTANCE), None);
+    }
+
     /// fleshinachair/govee2mqtt-revived#79, with the reporter's readings
     #[test]
     fn h6117_brightness_is_converted_once_it_has_reported_over_100() {
@@ -3252,6 +3663,37 @@ mod test {
         light.set_http_device_state(power(1));
         let tally = light.command_checks.tallies()["power_platform"];
         assert_eq!((tally.followed, tally.not_followed), (1, 0));
+    }
+
+    #[test]
+    fn a_light_that_misses_three_commands_in_a_row_is_polled_like_one_without_iot() {
+        let mut light = Device::new("H6072", "AA:BB:CC:DD:EE:FF:60:76");
+        light.account_commands = AccountCommands::new(true);
+        light.set_http_device_info(
+            serde_json::from_value(serde_json::json!({
+                "sku": "H6072",
+                "device": "AA:BB:CC:DD:EE:FF:60:76",
+                "type": "devices.types.light",
+                "capabilities": []
+            }))
+            .unwrap(),
+        );
+        let long_ago = Instant::now()
+            .checked_sub(std::time::Duration::from_secs(30))
+            .expect("this machine has been up for longer");
+        for miss in 1..=3 {
+            assert!(!light.uses_api_key_for_now(), "miss {miss}");
+            assert!(light.pollable_via_iot());
+            light
+                .command_checks
+                .sent(Route::Iot, Setting::Power(false), long_ago);
+            light.check_commands(Some(true), None);
+        }
+        assert!(light.uses_api_key_for_now());
+        assert!(!light.pollable_via_iot());
+        assert!(light.needs_platform_poll());
+        // What only the account can do still goes through it
+        assert!(light.iot_api_supported());
     }
 
     /// Any other light may turn out like those too, for one source or both
@@ -3532,6 +3974,181 @@ mod test {
     }
 
     use super::*;
+
+    /// A state reply of the Platform API with these values
+    fn platform_reply(values: &[(&str, serde_json::Value)]) -> HttpDeviceState {
+        let capabilities: Vec<_> = values
+            .iter()
+            .map(|(instance, value)| {
+                serde_json::json!({
+                    "type": "devices.capabilities.range",
+                    "instance": instance,
+                    "state": {"value": value},
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "sku": "H6000", "device": "AA:BB:CC:DD:EE:FF:00:14", "capabilities": capabilities,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_reply_that_leaves_out_the_power_does_not_turn_a_light_off() {
+        let mut light = Device::new("H6000", "AA:BB:CC:DD:EE:FF:00:14");
+        light.set_http_device_state(platform_reply(&[
+            ("online", true.into()),
+            ("powerSwitch", 1.into()),
+            ("brightness", 40.into()),
+        ]));
+        light.set_active_scene(Some("Aurora"));
+
+        // What it does mention is taken over
+        light.set_http_device_state(platform_reply(&[
+            ("online", true.into()),
+            ("brightness", 70.into()),
+            ("gradientToggle", 1.into()),
+        ]));
+        let state = light.device_state().unwrap();
+        assert!(state.on && state.on_known);
+        assert_eq!(state.brightness, 70);
+        assert_eq!(state.scene.as_deref(), Some("Aurora"));
+        assert!(light
+            .get_state_capability_by_instance("gradientToggle")
+            .is_some());
+
+        // A light that was switched off since is not switched on by it
+        light.set_iot_device_status(LanDeviceStatus::default());
+        light.set_http_device_state(platform_reply(&[("brightness", 70.into())]));
+        assert!(!light.device_state().unwrap().on);
+
+        // The next complete reply counts in full again
+        light.set_http_device_state(platform_reply(&[("powerSwitch", 1.into())]));
+        assert!(light.device_state().unwrap().on);
+        assert!(light
+            .get_state_capability_by_instance("gradientToggle")
+            .is_none());
+    }
+
+    /// These were shown as off before, which automations may rely on
+    #[test]
+    fn an_offline_light_and_one_without_a_known_power_are_still_shown_as_off() {
+        let mut light = Device::new("H6000", "AA:BB:CC:DD:EE:FF:00:14");
+        light.set_http_device_state(platform_reply(&[("brightness", 40.into())]));
+        light.set_http_device_state(platform_reply(&[("brightness", 70.into())]));
+        let state = light.device_state().unwrap();
+        assert!(!state.on && !state.on_known);
+        assert_eq!(state.brightness, 70);
+
+        light.set_http_device_state(platform_reply(&[("powerSwitch", 1.into())]));
+        assert!(light.device_state().unwrap().on);
+        light.set_http_device_state(platform_reply(&[("online", false.into())]));
+        assert!(!light.device_state().unwrap().on);
+    }
+
+    #[test]
+    fn a_late_platform_api_answer_is_not_a_change_by_something_else() {
+        let reply = |on: u8| platform_reply(&[("online", true.into()), ("powerSwitch", on.into())]);
+        let switched_off = |light: &Device| light.outside_changes.counts().switched_off;
+
+        let mut light = Device::new("H6000", "AA:BB:CC:DD:EE:FF:00:15");
+        light.set_http_device_state(reply(1));
+        light.set_http_device_state(platform_reply(&[
+            ("online", false.into()),
+            ("powerSwitch", 0.into()),
+        ]));
+        assert_eq!(switched_off(&light), 0, "it lost its connection");
+        light.set_http_device_state(reply(1));
+        light.set_http_device_state(reply(0));
+        assert_eq!(switched_off(&light), 1);
+
+        // One that reports by itself, over the LAN or the Govee account
+        let mut light = Device::new("H6000", "AA:BB:CC:DD:EE:FF:00:16");
+        light.set_iot_device_status(status_with_mode(None));
+        light.set_http_device_state(reply(0));
+        assert_eq!(switched_off(&light), 0);
+
+        // Only a light: others have buttons and timers of their own
+        let mut humidifier = Device::new("H7160", "AA:BB:CC:DD:EE:FF:00:17");
+        humidifier.set_http_device_state(reply(1));
+        humidifier.set_http_device_state(reply(0));
+        assert_eq!(switched_off(&humidifier), 0);
+    }
+
+    /// A light that is off, on which the bridge has just started a scene
+    fn light_with_new_scene() -> Device {
+        let mut light = Device::new("H6000", "AA:BB:CC:DD:EE:FF:00:14");
+        light.set_http_device_state(platform_reply(&[("powerSwitch", 0.into())]));
+        light.set_active_scene(Some("Aurora"));
+        light
+    }
+
+    fn shown(light: &Device) -> (bool, Option<String>) {
+        let state = light.device_state().unwrap();
+        (state.on, state.scene)
+    }
+
+    /// fleshinachair/govee2mqtt-revived#85
+    #[test]
+    fn a_late_off_does_not_end_a_scene_that_has_just_been_started() {
+        let off = || platform_reply(&[("online", true.into()), ("powerSwitch", 0.into())]);
+        let playing = (true, Some("Aurora".to_string()));
+
+        let mut light = light_with_new_scene();
+        light.set_http_device_state(off());
+        assert_eq!(shown(&light), playing);
+        assert!(light.awaits_scene_power());
+        // A reply that leaves out the power settles nothing
+        light.set_http_device_state(platform_reply(&[("brightness", 40.into())]));
+        assert_eq!(shown(&light), playing);
+        assert!(light.awaits_scene_power());
+        light.set_http_device_state(platform_reply(&[("powerSwitch", 1.into())]));
+        assert_eq!(shown(&light), playing);
+        assert!(!light.awaits_scene_power());
+
+        // One that goes on being reported as off is off
+        light.set_http_device_state(off());
+        light.scene_started =
+            Instant::now().checked_sub(Duration::from_secs(PENDING_CONTROL_WINDOW_SECS as u64));
+        assert!(light.scene_started.is_some(), "the clock is too young");
+        light.set_http_device_state(off());
+        assert_eq!(shown(&light), (false, None));
+        assert!(!light.awaits_scene_power());
+    }
+
+    #[test]
+    fn a_scene_ends_when_the_light_is_switched_off_right_after_it() {
+        let off = || platform_reply(&[("powerSwitch", 0.into())]);
+
+        // By the bridge
+        for route in [Route::Lan, Route::Iot, Route::Platform] {
+            let mut light = light_with_new_scene();
+            light.note_command(route, Setting::Power(false));
+            light.set_http_device_state(off());
+            assert_eq!(shown(&light), (false, None), "{route:?}");
+            assert!(!light.awaits_scene_power());
+        }
+
+        // By someone else, as the light itself reports
+        let mut light = light_with_new_scene();
+        light.set_iot_device_status(LanDeviceStatus::default());
+        light.set_http_device_state(off());
+        assert_eq!(shown(&light), (false, None));
+
+        // A colour ends the scene, and an "off" after it is not held back
+        let mut light = light_with_new_scene();
+        light.set_active_scene(None);
+        light.set_http_device_state(off());
+        assert_eq!(shown(&light), (false, None));
+
+        // Nor is that of a light that lost its power
+        let mut light = light_with_new_scene();
+        light.set_http_device_state(platform_reply(&[
+            ("online", false.into()),
+            ("powerSwitch", 0.into()),
+        ]));
+        assert_eq!(shown(&light), (false, None));
+    }
 
     #[test]
     fn a_ceiling_fan_is_asked_for_its_report_until_it_has_sent_one() {
@@ -4324,6 +4941,13 @@ mod test {
         assert!(h2800.scene_goes_over_lan_first("Neon City"));
         assert!(!h2800.scene_goes_over_lan_first("Music: Energic"));
 
+        // revived#91: its scenes did nothing through the cloud
+        let mut h6076 = Device::new("H6076", "AA:BB:CC:DD:EE:FF:52:1D");
+        assert!(!h6076.scene_goes_over_lan_first("Fire"));
+        h6076.set_lan_device(lan_device("H6076"));
+        assert!(h6076.scene_goes_over_lan_first("Fire"));
+        assert!(!h6076.scene_goes_over_lan_first("Music: Bounce"));
+
         let mut other = Device::new("H6061", "AA:BB:CC:DD:EE:FF:42:2A");
         other.set_lan_device(lan_device("H6061"));
         assert!(!other.scene_goes_over_lan_first("Neon City"));
@@ -4486,20 +5110,22 @@ mod test {
     }
 
     #[test]
-    fn music_effects_go_over_lan_only_where_the_table_allows() {
+    fn music_effects_go_directly_only_where_the_table_allows() {
         let mut h2800 = Device::new("H2800", "AA:BB:CC:DD:EE:FF:42:2A");
-        assert!(h2800.lan_music_style("Music: Sway").is_none());
+        assert!(h2800.direct_music_style("Music: Sway").is_none());
         h2800.set_lan_device(lan_device("H2800"));
         assert_eq!(
-            h2800.lan_music_style("Music: Sway").map(|s| s.profile),
+            h2800
+                .direct_music_style("Music: Sway")
+                .map(|found| found.style.profile),
             Some(0xa5)
         );
-        assert!(h2800.lan_music_style("Neon City").is_none());
-        assert!(h2800.lan_music_style("Music: Nope").is_none());
+        assert!(h2800.direct_music_style("Neon City").is_none());
+        assert!(h2800.direct_music_style("Music: Nope").is_none());
 
         let mut other = Device::new("H607C", "AA:BB:CC:DD:EE:FF:42:2A");
         other.set_lan_device(lan_device("H607C"));
-        assert!(other.lan_music_style("Music: Rhythm").is_none());
+        assert!(other.direct_music_style("Music: Rhythm").is_none());
     }
 
     /// The H2800 reports the sensitivity the bridge writes over LAN; a model
@@ -4680,6 +5306,51 @@ mod test {
         );
     }
 
+    /// wez/govee2mqtt#473
+    #[test]
+    fn a_light_with_more_than_16_segments_needs_the_wide_mask() {
+        let first_wide = |sku: &str, count: u32, last: u32| {
+            let mut device = Device::new(sku, "AA:BB:CC:DD:EE:FF:42:2A");
+            device.http_device_info = Some(
+                serde_json::from_value(serde_json::json!({
+                    "sku": sku,
+                    "device": "AA:BB:CC:DD:EE:FF:42:2A",
+                    "deviceName": "String",
+                    "type": "devices.types.light",
+                    "capabilities": [{
+                        "type": "devices.capabilities.segment_color_setting",
+                        "instance": "segmentedColorRgb",
+                        "parameters": {
+                            "dataType": "STRUCT",
+                            "fields": [{
+                                "fieldName": "segment",
+                                "dataType": "Array",
+                                "elementType": "INTEGER",
+                                "size": {"min": 1, "max": count},
+                                "elementRange": {"min": 0, "max": last},
+                                "required": true
+                            }]
+                        }
+                    }],
+                }))
+                .unwrap(),
+            );
+            (0..64).find(|segment| device.needs_wide_mask(*segment))
+        };
+        assert_eq!(first_wide("H702B", 30, 29), Some(16));
+        assert_eq!(first_wide("H705D", 27, 26), Some(16));
+        // Known from its owner, whatever Govee says
+        assert_eq!(first_wide("H7038", 30, 29), Some(15));
+        assert_eq!(first_wide("H7026", 30, 14), Some(16));
+
+        // Few enough, more than the frame can name, and two numbers that disagree
+        assert_eq!(first_wide("H6199", 16, 15), None);
+        assert_eq!(first_wide("H7039", 45, 44), None);
+        assert_eq!(first_wide("H61A0", 18, 14), None);
+        // Has its own way over the LAN
+        assert_eq!(first_wide("H706B", 24, 23), None);
+    }
+
     /// wez/govee2mqtt#567
     #[test]
     fn known_segment_count_replaces_the_reported_one() {
@@ -4716,6 +5387,11 @@ mod test {
         let mut other = Device::new("H9999", "AA:BB:CC:DD:EE:FF:42:2A");
         other.http_device_info = Some(info("H9999"));
         assert_eq!(other.known_segments(), Some(0..15));
+
+        // lasswellt/govee-homeassistant#160: only four of the 15 do something
+        let mut wall_light = Device::new("H7076", "AA:BB:CC:DD:EE:FF:42:2A");
+        wall_light.http_device_info = Some(info("H7076"));
+        assert_eq!(wall_light.known_segments(), Some(0..4));
 
         // A strip with no segment support gains none
         let bare = Device::new("H61E5", "AA:BB:CC:DD:EE:FF:42:2A");

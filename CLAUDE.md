@@ -208,19 +208,24 @@ once after 120 s when a sign-in failed right after a 2FA code was entered.
 | Path | Responsibility |
 |---|---|
 | `src/main.rs` | CLI (clap), logging, `opt_env_var` with `*_FILE` secret support |
-| `src/commands/` | Subcommands; `serve.rs` is the service |
+| `src/commands/` | Subcommands; `serve.rs` is the service, `health.rs` the health check of the Docker image |
 | `src/service/state.rs` | Shared `State`: device map, clients, control dispatch, scenes |
 | `src/service/device.rs` | `Device`: per-source info and state, capability decisions |
 | `src/service/quirks.rs` | Per-SKU overrides |
 | `src/service/hass.rs` | Local MQTT client, command router, HA registration |
+| `src/service/mqtt_connect.rs` | Connects to the local MQTT broker at start-up, with a new client for each attempt |
 | `src/service/iot.rs` | AWS IoT client and status subscriber |
 | `src/service/account_login.rs` | State of the account sign-in, and the hand-off of a 2FA code from the web page |
 | `src/service/command_check.rs` | Compares power and brightness commands with what the light reports next, and counts the result for the problem report |
+| `src/service/outside_changes.rs` | Logs and counts lights that something else than the bridge switched on or off |
+| `src/service/account_commands.rs` | Counts which lights answer a command sent through the account. With `GOVEE_REPEAT_MISSED_COMMANDS`, repeats what they miss or changes to the API key |
+| `src/service/lamp_command.rs` | Power, brightness, white and colour of a whole light, as sent over the LAN and AWS IoT |
 | `src/service/toggle_requests.rs` | Keeps showing what an extra switch was told until the device confirms it |
 | `src/service/coordinator.rs` | Per-device serialization of control, follow-up poll |
 | `src/service/diagnostics.rs` | The sanitized "Report a problem" data. It ends up in public issues: add only approved items |
 | `src/service/poll_backoff.rs` | Pauses status polling after "too many requests" |
 | `src/service/http.rs`, `assets/` | HTTP API and web UI |
+| `src/service/health.rs` | What `/api/health` answers. An orchestrator may restart an unhealthy container, so count only what a restart can help |
 | `src/hass_mqtt/` | One module per HA entity type, plus `enumerator.rs` |
 | `src/platform_api.rs` | Official Platform API client and schema types |
 | `src/undoc_api.rs` | Undocumented account API: login, rooms, IoT cert, one-clicks |
@@ -228,6 +233,7 @@ once after 120 s when a sign-in failed right after a 2FA code was entered.
 | `src/ble.rs` | BLE-format packet codec (not a BLE transport) |
 | `src/rest_api.rs` | Client for the older REST API; nothing calls it |
 | `src/cache.rs` | SQLite-backed response cache, with an in-memory fallback for failed writes |
+| `src/light_bars.rs` | The left and right bar of an H6046, switched one by one |
 | `src/music.rs` | Per-SKU music palette profiles for LAN |
 | `src/sensitive.rs` | Redaction of secrets in logs and errors |
 | `src/hass_mqtt/command_routes.rs` | The single list of command topics and routes |

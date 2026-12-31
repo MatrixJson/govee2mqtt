@@ -64,6 +64,12 @@ configuration:
       Models (such as H6159) or device IDs, separated by commas, to control
       without AWS IoT. Try it if a light without LAN control shows commands as
       sent but does not react. Needs the API key.
+  repeat_missed_commands:
+    name: Repeat Missed Commands
+    description: >-
+      Set to true if a light without LAN control does not react at times. A
+      command it does not answer is sent once more, except on. A light that
+      goes on missing commands uses the API key, if you gave one, for a day.
   segment_counts:
     name: Segment Counts
     description: >-

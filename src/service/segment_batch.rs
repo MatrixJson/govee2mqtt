@@ -106,6 +106,63 @@ pub fn plan_requests(
     requests_for(&settings, colour_limit, brightness_limit)
 }
 
+/// `wishes` as colours alone, for segments whose brightness cannot be set: the
+/// colour is dimmed instead. `known` is the colour of a segment before that, and
+/// its brightness. Also returns the segments of which only a brightness was asked
+/// while their colour is not known.
+pub fn as_dimmed_colours(
+    wishes: &[SegmentWish],
+    known: impl Fn(u32) -> Option<SegmentColor>,
+) -> (Vec<(u32, SegmentColor)>, Vec<u32>) {
+    let mut order: Vec<u32> = vec![];
+    let mut wanted: HashMap<u32, Option<SegmentColor>> = HashMap::new();
+    for wish in wishes {
+        let before = *wanted.entry(wish.segment).or_insert_with(|| {
+            order.push(wish.segment);
+            known(wish.segment)
+        });
+        let after = match (wish.rgb, before) {
+            (Some((r, g, b)), _) => Some(SegmentColor {
+                brightness: before
+                    .map(|color| color.brightness)
+                    .filter(|percent| *percent > 0)
+                    .unwrap_or(100),
+                r,
+                g,
+                b,
+            }),
+            // There is nothing to brighten in a black one, so it comes back
+            // as white
+            (
+                None,
+                Some(SegmentColor {
+                    r: 0, g: 0, b: 0, ..
+                }),
+            ) => Some(SegmentColor {
+                brightness: 100,
+                r: 255,
+                g: 255,
+                b: 255,
+            }),
+            (None, before) => before,
+        }
+        .map(|color| SegmentColor {
+            brightness: wish.brightness.unwrap_or(color.brightness),
+            ..color
+        });
+        wanted.insert(wish.segment, after);
+    }
+    let mut colours = vec![];
+    let mut unknown = vec![];
+    for segment in order {
+        match wanted.get(&segment).copied().flatten() {
+            Some(color) => colours.push((segment, color)),
+            None => unknown.push(segment),
+        }
+    }
+    (colours, unknown)
+}
+
 /// The requests that carry out `settings`. Brightness goes first, as it does
 /// for a single command. A request names at most `limit` segments, and Govee's
 /// own limit for brightness may differ from the one for colour.
@@ -172,6 +229,59 @@ mod test {
         let wishes: Vec<_> = (0..13).map(|segment| wish(segment, RED)).collect();
         let all: Vec<u32> = (0..13).collect();
         assert_eq!(plan_requests(&wishes, 13, 13), vec![colour(&all, RED)]);
+    }
+
+    #[test]
+    fn a_brightness_dims_the_colour_of_a_segment_that_takes_no_other() {
+        let color = |brightness, (r, g, b): Rgb| SegmentColor {
+            brightness,
+            r,
+            g,
+            b,
+        };
+        let bright = |segment, percent| SegmentWish {
+            segment,
+            rgb: None,
+            brightness: Some(percent),
+        };
+        let known = |segment| match segment {
+            16 => Some(color(40, RED)),
+            17 => Some(color(100, (0, 0, 0))),
+            18 => Some(color(0, RED)),
+            _ => None,
+        };
+        let wishes = [
+            // A new colour keeps the brightness it had
+            wish(16, BLUE),
+            // A black one has no colour to brighten
+            bright(17, 50),
+            // One that was dimmed to nothing is lit by a colour
+            wish(18, BLUE),
+            // A colour and a brightness apart, in either order
+            wish(20, RED),
+            bright(20, 20),
+            bright(21, 20),
+            wish(21, RED),
+            // Nothing to go by
+            bright(29, 10),
+        ];
+        let (colours, unknown) = as_dimmed_colours(&wishes, known);
+        assert_eq!(
+            colours,
+            [
+                (16, color(40, BLUE)),
+                (17, color(50, (255, 255, 255))),
+                (18, color(100, BLUE)),
+                (20, color(20, RED)),
+                (21, color(100, RED)),
+            ]
+        );
+        assert_eq!(unknown, [29]);
+
+        assert_eq!(color(20, (255, 100, 0)).dimmed(), (51, 20, 0));
+        assert_eq!(color(1, (20, 0, 0)).dimmed(), (1, 0, 0));
+        assert_eq!(color(0, RED).dimmed(), (0, 0, 0));
+        assert_eq!(color(100, BLUE).dimmed(), BLUE);
     }
 
     #[test]

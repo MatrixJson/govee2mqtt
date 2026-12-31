@@ -6,6 +6,7 @@ use crate::undoc_api::ParsedOneClick;
 /// Run a parsed one-click. The IoT steps and the feasts both run even
 /// if the other part fails; any failures come back as one error.
 pub async fn run_one_click(state: &StateHandle, item: &ParsedOneClick) -> anyhow::Result<()> {
+    state.note_command_to_any_device().await;
     let iot = run_iot_steps(state, item).await;
     if let (Err(err), false) = (&iot, item.feasts.is_empty()) {
         log::warn!(
@@ -14,6 +15,8 @@ pub async fn run_one_click(state: &StateHandle, item: &ParsedOneClick) -> anyhow
         );
     }
     let feasts = run_feasts(state, &item.name, &item.feasts).await;
+    // Again, as that can take a while
+    state.note_command_to_any_device().await;
     combine(&item.name, iot, feasts)
 }
 

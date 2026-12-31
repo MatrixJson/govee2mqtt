@@ -35,7 +35,12 @@ struct MemoryEntry {
 pub(crate) struct Cache {
     memory: HashMap<(String, String), MemoryEntry>,
     connection: Connection,
+    /// Goes up with every invalidation and purge
     revision: u64,
+    /// The revision of the last purge
+    purged_at: u64,
+    /// The revision at which a key was last invalidated, since that purge
+    invalidated_at: HashMap<(String, String), u64>,
     next_gc: Instant,
 }
 
@@ -46,6 +51,8 @@ impl Cache {
             connection,
             memory: HashMap::new(),
             revision: 0,
+            purged_at: 0,
+            invalidated_at: HashMap::new(),
             next_gc: Instant::now() + Duration::from_secs(900 * 1024),
         })
     }
@@ -127,9 +134,21 @@ impl Cache {
         let table = self.table(topic)?;
         self.connection
             .execute(&format!("DELETE FROM {table} WHERE k = ?1"), [key])?;
-        self.memory.remove(&(topic.to_string(), key.to_string()));
-        self.revision = self.revision.wrapping_add(1);
+        let map_key = (topic.to_string(), key.to_string());
+        self.memory.remove(&map_key);
+        self.revision += 1;
+        self.invalidated_at.insert(map_key, self.revision);
         Ok(())
+    }
+
+    /// Whether this key was dropped after `revision`, so that a value asked for
+    /// before that must not be stored. Dropping another key does not count.
+    fn is_dropped_since(&self, revision: u64, topic: &str, key: &str) -> bool {
+        self.purged_at > revision
+            || self
+                .invalidated_at
+                .get(&(topic.to_string(), key.to_string()))
+                .is_some_and(|at| *at > revision)
     }
 
     fn purge(&mut self, keep: &[(&str, &str)]) -> anyhow::Result<()> {
@@ -142,7 +161,9 @@ impl Cache {
         transaction.commit()?;
         self.memory.clear();
         self.next_gc = Instant::now() + Duration::from_secs(900 * 1024);
-        self.revision = self.revision.wrapping_add(1);
+        self.revision += 1;
+        self.purged_at = self.revision;
+        self.invalidated_at.clear();
         Ok(())
     }
 
@@ -200,7 +221,7 @@ impl Cache {
 fn persist(cache: &Mutex<Cache>, revision: u64, data: &[u8], options: &CacheGetOptions<'_>) {
     let mut cache = cache.lock();
     // Purge and invalidation also discard outstanding refreshes.
-    if cache.revision != revision {
+    if cache.is_dropped_since(revision, options.topic, options.key) {
         return;
     }
     match cache.set(options.topic, options.key, data, options.hard_ttl) {
@@ -1324,6 +1345,19 @@ mod test {
             .unwrap();
             assert!(cache.lock().read("test", "key").unwrap().is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn invalidating_one_key_keeps_another_that_is_being_written() {
+        let cache = fresh_cache();
+        cache_get_inner(&cache, opts("kept", Duration::ZERO), async {
+            cache.lock().invalidate("test", "other")?;
+            cache.lock().invalidate("other-topic", "kept")?;
+            Ok(CacheComputeResult::Value(1u32))
+        })
+        .await
+        .unwrap();
+        assert!(cache.lock().read("test", "kept").unwrap().is_some());
     }
 
     #[test]

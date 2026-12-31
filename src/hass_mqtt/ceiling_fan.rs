@@ -257,7 +257,7 @@ mod test {
     use crate::ble::NotifyFanState;
     use crate::hass_mqtt::fan::mqtt_fan_set_percentage;
     use crate::platform_api::from_json;
-    use crate::service::hass::IdParameter;
+    use crate::service::hass::{apply_switch_command, IdParameter};
     use crate::service::state::State as ServiceState;
     use mosquitto_rs::router::{Params, Payload, State};
     use serde_json::{json, Value as JsonValue};
@@ -380,8 +380,11 @@ mod test {
 
     type Requests = Arc<tokio::sync::Mutex<Vec<(String, JsonValue)>>>;
 
-    /// Has Home Assistant ask for `speed`, and returns what Govee was sent
-    async fn requests_for_speed(device: ServiceDevice, speed: i64) -> Vec<(String, JsonValue)> {
+    /// What Govee is sent while `act` runs
+    async fn requests_while(
+        device: ServiceDevice,
+        act: impl AsyncFnOnce(StateHandle),
+    ) -> Vec<(String, JsonValue)> {
         use axum::{extract::State as AxumState, routing::post, Json, Router};
 
         async fn control(
@@ -417,17 +420,45 @@ mod test {
             .await;
         *state.device_mut(&device.sku, &device.id).await = device.clone();
 
-        let id = DEVICE_ID.to_string();
-        mqtt_fan_set_percentage(
-            Payload(speed),
-            Params(IdParameter { id }),
-            State(state.clone()),
-        )
-        .await
-        .ok();
+        act(state).await;
         server.abort();
         let sent = requests.lock().await.clone();
         sent
+    }
+
+    /// Has Home Assistant ask for `speed`, and returns what Govee was sent
+    async fn requests_for_speed(device: ServiceDevice, speed: i64) -> Vec<(String, JsonValue)> {
+        requests_while(device, async |state| {
+            let id = DEVICE_ID.to_string();
+            mqtt_fan_set_percentage(Payload(speed), Params(IdParameter { id }), State(state))
+                .await
+                .ok();
+        })
+        .await
+    }
+
+    /// The fan entity and the switches share these commands. Each goes out
+    /// once, and shows at once.
+    #[tokio::test]
+    async fn the_fan_and_its_direction_are_switched_once_each() {
+        for (instance, command, value) in [
+            (FAN_TOGGLE_INSTANCE, "ON", 1),
+            (FAN_TOGGLE_INSTANCE, "OFF", 0),
+            (REVERSE_AIRFLOW_INSTANCE, "ON", 1),
+            (REVERSE_AIRFLOW_INSTANCE, "OFF", 0),
+        ] {
+            let mut device = h1310();
+            device.set_fan_state(report(value == 0, 2, value == 0));
+            let sent = requests_while(device, async |state| {
+                apply_switch_command(command, DEVICE_ID, instance, &state)
+                    .await
+                    .unwrap();
+                let device = state.device_by_id(DEVICE_ID).await.unwrap();
+                assert_eq!(device.requested_toggle(instance), Some(value == 1));
+            })
+            .await;
+            assert_eq!(sent, [(instance.to_string(), json!(value))]);
+        }
     }
 
     #[tokio::test]

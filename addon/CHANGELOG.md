@@ -5,6 +5,40 @@ own entries below are maintained by hand, because its add-on versions are
 pinned in `addon/config.yaml` rather than tagged, and git-cliff sections the
 changelog by tag.
 
+## [2026.12.31.1] - 2026-12-31
+
+This release brings in everything from
+[govee2mqtt-revived](https://github.com/fleshinachair/govee2mqtt-revived) up to
+its ninety-sixth pre-release. Ceiling fans work as they did. The full list is
+in `RELEASE_NOTES.md`.
+
+### 🚀 Features
+
+- A light that keeps saying it is on after "off" is switched off through
+  Govee's cloud
+- A new setting, Repeat Missed Commands, for lights without LAN control that
+  miss commands at times. It is off until you turn it on
+- The web page shows a list on phones and tablets, shows which lights are on,
+  and marks a device that went silent
+
+### 🐛 Bug Fixes
+
+- A color, white, or brightness that a light missed over the home network is
+  sent once more
+- A light that you switch off by hand during a fade stays off
+- A scene list that Govee fails to send no longer costs a light or a group all
+  of its effects
+- A light no longer shows as off when Govee's reply leaves out whether it is on
+- The bridge finds an MQTT broker that starts after it, such as after a power
+  cut
+
+### ⚠️ Changes to check
+
+- An H7076 wall light now has 4 segments instead of 15. The other 11 did
+  nothing, and their entities go away
+- The two experimental H60A1 switches for the panel and the ring are gone, as
+  they did nothing
+
 ## [2026.12.26.2] - 2026-12-26
 
 ### 🚀 Features

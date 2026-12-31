@@ -20,6 +20,8 @@ function kelvin_to_rgb(kelvin) {
   return [clamp(r), clamp(g), clamp(b)];
 }
 
+const to_hex = (rgb) => `#${rgb.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+
 // Icons for devices whose model has none of its own
 const TYPE_ICONS = {
   'devices.types.light': 'mdi:lightbulb',
@@ -57,6 +59,12 @@ const SOURCES = {
   'PLATFORM API': 'Govee cloud (API key)',
 };
 
+// The table needs a wide window. On a phone or a tablet it would have to be
+// scrolled sideways, past sliders that move when touched, so there the devices
+// are a list instead, and each one opens to show its controls.
+const LIST_LAYOUT = window.matchMedia(
+  '(max-width: 767.98px), (pointer: coarse) and (max-width: 1199.98px)');
+
 export class DeviceList extends LitElement {
   timer;
   deviceList;
@@ -71,6 +79,12 @@ export class DeviceList extends LitElement {
   _effects = new Map();
   // Choices made here that the bridge does not report yet
   _held = new Map();
+  // Devices that are open in the list
+  _open = new Set();
+  // Devices whose whole ID was asked for
+  _whole_ids = new Set();
+  // The latest touch of a slider, see _touch_slider
+  _touch = undefined;
 
   constructor() {
     super();
@@ -130,12 +144,16 @@ export class DeviceList extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     this.ensureTimerStopped();
+    LIST_LAYOUT.removeEventListener('change', this._layout_changed);
   }
 
   connectedCallback() {
     super.connectedCallback();
     this.ensureTimerStarted();
+    LIST_LAYOUT.addEventListener('change', this._layout_changed);
   }
+
+  _layout_changed = () => this.requestUpdate();
 
   async _load_effects(item) {
     if (NO_COLOR.has(item.device_type)) {
@@ -181,6 +199,11 @@ export class DeviceList extends LitElement {
     this.requestUpdate();
   }
 
+  // White and colour end each other, so a choice of one drops the other
+  _forget(id, kind) {
+    this._held.delete(`${id} ${kind}`);
+  }
+
   // Send a command, and go back to the reported value if it is refused
   async _send(id, kind, path) {
     let ok = false;
@@ -211,12 +234,43 @@ export class DeviceList extends LitElement {
     this._send(device_id, 'power', `power/${on ? 'on' : 'off'}`);
   }
 
+  // A slider moves as soon as a finger lands on it, also when that finger is
+  // there to scroll the page. The browser tells the two apart a moment later,
+  // with a pointercancel once it scrolls. Then the old value comes back, and
+  // whatever the slider still says about that touch is not sent to the light.
+  _touch_slider(e) {
+    const { id, kind } = e.target.dataset;
+    this._touch = { held: this._held.get(`${id} ${kind}`), scrolled: false };
+  }
+
+  _scroll_past_slider(e) {
+    const { id, kind } = e.target.dataset;
+    const key = `${id} ${kind}`;
+    if (this._touch?.held) {
+      this._held.set(key, this._touch.held);
+    } else {
+      this._held.delete(key);
+    }
+    this._touch = { scrolled: true };
+    this.requestUpdate();
+  }
+
+  _use_keys_on_slider() {
+    this._touch = undefined;
+  }
+
   // While the slider is being moved, a refresh must leave it alone
   _drag_brightness(e) {
+    if (this._touch?.scrolled) {
+      return;
+    }
     this._hold(e.target.dataset.id, 'brightness', Number(e.target.value), 30);
   }
 
   _set_brightness(e) {
+    if (this._touch?.scrolled) {
+      return;
+    }
     const device_id = e.target.dataset.id;
     const level = Number(e.target.value);
     this._hold(device_id, 'brightness', level);
@@ -234,10 +288,17 @@ export class DeviceList extends LitElement {
 
   // White light at a colour temperature: warm on the left, cool on the right
   _drag_white(e) {
+    if (this._touch?.scrolled) {
+      return;
+    }
+    this._forget(e.target.dataset.id, 'color');
     this._hold(e.target.dataset.id, 'kelvin', Number(e.target.value), 30);
   }
 
   _set_white(e) {
+    if (this._touch?.scrolled) {
+      return;
+    }
     const device_id = e.target.dataset.id;
     const kelvin = Number(e.target.value);
     this._hold(device_id, 'kelvin', kelvin);
@@ -246,6 +307,7 @@ export class DeviceList extends LitElement {
 
   // While a colour is being picked, a refresh must leave it alone
   _drag_color(e) {
+    this._forget(e.target.dataset.id, 'kelvin');
     this._hold(e.target.dataset.id, 'color', e.target.value, 300);
   }
 
@@ -259,7 +321,7 @@ export class DeviceList extends LitElement {
 
   _render_summary(devices) {
     const count = devices.length;
-    const local = devices.filter((item) => item.lan_active).length;
+    const local = devices.filter((item) => item.lan_active && !item.missing).length;
     const mqtt = devices.some((item) => item.mqtt_connected);
     // The cloud is only worth mentioning to people who gave us an API key
     const apiConfigured = devices.some((item) => item.api_configured);
@@ -286,41 +348,60 @@ export class DeviceList extends LitElement {
     return [...groups.entries()];
   }
 
-  // A tile in the light's current colour, grey when it is off
-  _render_icon(item) {
-    const path = ICONS[item.icon] ?? ICONS[TYPE_ICONS[item.device_type]] ?? ICONS['mdi:lightbulb'];
-    const state = item.state;
-    let style = nothing;
+  // The colour of a light, the same in its tile and in its colour control
+  _shown_color(item) {
+    if (!item.state) {
+      return '#000000';
+    }
+    const { r, g, b } = item.state.color;
+    let rgb = [r, g, b];
+    const kelvin = this._shown(item.id, 'kelvin', item.state.kelvin);
+    if (kelvin > 0) {
+      // A colour temperature wins, as it does in Home Assistant: some
+      // lights go on reporting the last colour beside it
+      rgb = kelvin_to_rgb(kelvin);
+    } else if (r + g + b === 0) {
+      // Showing a white temperature rather than a colour
+      rgb = [255, 214, 170];
+    }
+    return this._shown(item.id, 'color', to_hex(rgb));
+  }
 
+  // A tile says whether the device is on: filled when it is, in the light's
+  // current colour where there is one, and only an outline when it is off
+  _render_icon(item) {
+    const unreachable = item.controllable === false;
+    // Nothing describes most Bluetooth-only devices, and those count as lights
+    const by_type = unreachable && item.device_type === 'devices.types.light'
+      ? 'mdi:bluetooth'
+      : TYPE_ICONS[item.device_type];
+    const path = ICONS[item.icon] ?? ICONS[by_type] ?? ICONS['mdi:lightbulb'];
+    const picture = html`<svg viewBox="0 0 24 24" aria-hidden="true">${svg`<path fill="currentColor" d=${path}></path>`}</svg>`;
+
+    // Nothing to switch on a sensor, or on a device this bridge cannot reach
+    if (unreachable || NO_POWER.has(item.device_type)) {
+      return html`<span class="device-icon">${picture}</span>`;
+    }
+
+    const state = item.state;
     // A switch just flipped shows at once, as the power switch does
     const reported = Boolean(state?.on);
     const power = this._shown(item.id, 'power', reported);
     const lit = power !== reported ? power : Boolean(state?.light_on ?? state?.on);
 
+    let style = nothing;
     if (state && lit && !NO_COLOR.has(item.device_type)) {
-      let {r, g, b} = state.color;
-      if (state.kelvin > 0) {
-        // A colour temperature wins, as it does in Home Assistant: some
-        // lights go on reporting the last colour beside it
-        [r, g, b] = kelvin_to_rgb(state.kelvin);
-      } else if (r + g + b === 0) {
-        // Showing a white temperature rather than a colour
-        [r, g, b] = [255, 214, 170];
-      }
-      const dark = 0.299 * r + 0.587 * g + 0.114 * b > 150;
-      style = `background-color: rgb(${r}, ${g}, ${b}); color: ${dark ? '#000' : '#fff'}`;
+      const color = this._shown_color(item);
+      const value = parseInt(color.slice(1), 16);
+      const [r, g, b] = [value >> 16, (value >> 8) & 255, value & 255];
+      const bright = 0.299 * r + 0.587 * g + 0.114 * b > 150;
+      style = `background-color: ${color}; color: ${bright ? '#000' : '#fff'}`;
     }
 
-    const picture = html`<svg viewBox="0 0 24 24" aria-hidden="true">${svg`<path fill="currentColor" d=${path}></path>`}</svg>`;
-
-    // Nothing to switch on a sensor, or on a device this bridge cannot reach
-    if (item.controllable === false || NO_POWER.has(item.device_type)) {
-      return html`<span class="device-icon" style=${style}>${picture}</span>`;
-    }
     return html`
       <button
         type="button"
-        class="device-icon"
+        class="device-icon ${power ? 'is-on' : ''} ${item.missing && power === reported ? 'is-missing' : ''}"
         style=${style}
         data-id=${item.id}
         title="Switch ${power ? 'off' : 'on'}"
@@ -336,16 +417,25 @@ export class DeviceList extends LitElement {
     if (!state) {
       return item.group ? 'Govee reports no status for groups' : 'Waiting for the first reading';
     }
+    // Like the tile, this does not wait for the bridge to report a change
+    const power = this._shown(item.id, 'power', state.on);
     if (item.group) {
-      return `${state.on ? 'On' : 'Off'} (as last asked: Govee reports no status for groups)`;
+      return `${power ? 'On' : 'Off'} (as last asked: Govee reports no status for groups)`;
     }
     if (NO_POWER.has(item.device_type)) {
       return 'Sensor';
     }
-    if (!state.on) {
-      return 'Off';
+    if (power !== state.on) {
+      // The rest is of the time before it was switched
+      return power ? 'On' : 'Off';
     }
-    const parts = ['On'];
+    // It may have lost its power since. A phone has no room for the tooltip
+    // of the status, which says so too
+    const seen = item.missing ? 'Last seen: ' : '';
+    if (!power) {
+      return `${seen}Off`;
+    }
+    const parts = [`${seen}On`];
     if (item.device_type === 'devices.types.light') {
       parts.push(`${state.brightness}%`);
     }
@@ -355,26 +445,67 @@ export class DeviceList extends LitElement {
     return parts.join(' · ');
   }
 
-  // One line of words where there used to be a row of badges
-  _render_status(item) {
+  // How the bridge reaches a device, in a word or two, and whether that is
+  // good or bad where it is either
+  _status(item) {
     if (item.controllable === false) {
-      return html`<span class="device-state">Bluetooth only</span>`;
+      return { label: 'Bluetooth only' };
     }
     if (item.group) {
-      return html`<span class="device-state" title="Govee reports no status for groups, so this shows what was last asked of it">Group</span>`;
+      return {
+        label: 'Group',
+        title: 'Govee reports no status for groups, so this shows what was last asked of it',
+      };
     }
     if (!item.state) {
-      return html`<a class="device-state is-bad" href=${LAN_HELP_URL} target="_blank" rel="noopener">No status yet: help</a>`;
+      return { label: 'No status yet', level: 'is-bad' };
     }
     const source = `Latest status from: ${SOURCES[item.state.source] ?? item.state.source}`;
-    const offline = item.cloud_online === false;
-    const label = offline ? 'Offline in Govee cloud' : item.lan_active ? 'Local network' : 'Govee cloud';
+    if (item.missing) {
+      return {
+        label: 'Missing',
+        level: 'is-bad',
+        title: `Nothing heard from it for a while, so what is shown may be out of date. ${source}`,
+      };
+    }
+    if (item.cloud_online === false) {
+      return { label: 'Offline in Govee cloud', level: 'is-bad', title: source };
+    }
+    return { label: item.lan_active ? 'Local network' : 'Govee cloud', level: 'is-good', title: source };
+  }
 
+  // One line of words where there used to be a row of badges
+  _render_status(item) {
+    const { label, level = '', title } = this._status(item);
+    if (item.controllable !== false && !item.group && !item.state) {
+      return html`<a class="device-state ${level}" href=${LAN_HELP_URL} target="_blank" rel="noopener">${label}: help</a>`;
+    }
     return html`
-      <span class="device-state ${offline ? 'is-bad' : 'is-good'}" title=${source}>${label}</span>
-      ${item.api_configured && !item.api_available
+      <span class="device-state ${level}" title=${title ?? nothing}>${label}</span>
+      ${item.state && !item.group && item.api_configured && !item.api_available
         ? html`<div class="small text-body-secondary">Not listed by your API key</div>`
         : nothing}`;
+  }
+
+  // The end of an ID is enough to tell devices apart
+  _render_id(item) {
+    const parts = item.id.split(':');
+    if (parts.length <= 2 || this._whole_ids.has(item.id)) {
+      return html`<tt>${item.id}</tt>`;
+    }
+    return html`
+      <button
+        type="button"
+        class="btn btn-link btn-sm device-id"
+        title="Show the whole ID"
+        aria-label="Show the whole ID of ${item.name}"
+        data-id=${item.id}
+        @click=${this._show_whole_id}>…${parts.slice(-2).join(':')}</button>`;
+  }
+
+  _show_whole_id(e) {
+    this._whole_ids.add(e.currentTarget.dataset.id);
+    this.requestUpdate();
   }
 
   _render_effects(item) {
@@ -419,20 +550,19 @@ export class DeviceList extends LitElement {
         max=${max}
         step="100"
         data-id=${item.id}
+        data-kind="kelvin"
         aria-label="White temperature for ${item.name}"
         title=${kelvin ? `${kelvin} K` : 'White light, warm to cool'}
+        @pointerdown=${this._touch_slider}
+        @pointercancel=${this._scroll_past_slider}
+        @keydown=${this._use_keys_on_slider}
         @input=${this._drag_white}
         @change=${this._set_white}
         .value=${live(String(kelvin || Math.round((min + max) / 200) * 100))}>`;
   }
 
-  _render_item = (item) => {
-    const color_value = (item.state?.color.r << 16) | (item.state?.color.g << 8) | (item.state?.color.b);
-    const rgb_hex = `#${color_value.toString(16).padStart(6, '0')}`;
-
-    const updated = item.state ?
-      html`${timeAgo(new Date(item.state.updated))}` : html``;
-
+  // The controls of a device, or nothing in place of one that it has no use for
+  _controls(item) {
     // Nothing here can reach a Bluetooth-only device
     const unreachable = item.controllable === false;
 
@@ -455,7 +585,7 @@ export class DeviceList extends LitElement {
         @input=${this._drag_color}
         @change=${this._set_color}
         type="color"
-        .value=${live(this._shown(item.id, 'color', rgb_hex))}>`;
+        .value=${live(this._shown_color(item))}>`;
 
     const brightness = unreachable || item.device_type !== 'devices.types.light' ? nothing : html`
       <input
@@ -464,15 +594,31 @@ export class DeviceList extends LitElement {
         min="1"
         max="100"
         data-id=${item.id}
+        data-kind="brightness"
         aria-label="Brightness for ${item.name}"
         title="${this._shown(item.id, 'brightness', item.state?.brightness ?? 0)}%"
         ?disabled=${!item.state || item.group}
+        @pointerdown=${this._touch_slider}
+        @pointercancel=${this._scroll_past_slider}
+        @keydown=${this._use_keys_on_slider}
         @input=${this._drag_brightness}
         @change=${this._set_brightness}
         .value=${live(String(this._shown(item.id, 'brightness', item.state?.brightness ?? 0)))}>`;
 
+    const effects = unreachable ? nothing : this._render_effects(item);
+    return { power_switch, color_picker, brightness, white: this._render_white(item), effects };
+  }
+
+  _render_updated(item) {
+    return item.state ? html`${timeAgo(new Date(item.state.updated))}` : nothing;
+  }
+
+  _render_row = (item) => {
+    const { power_switch, color_picker, brightness, white, effects } = this._controls(item);
+    const waiting = !item.state && !item.group && item.controllable !== false;
+
     return html`
-      <tr class="device-row ${item.state || item.group || unreachable ? '' : 'table-warning'}">
+      <tr class="device-row ${waiting ? 'table-warning' : ''}">
         <td>
           <div class="device-name">
             ${this._render_icon(item)}
@@ -486,13 +632,102 @@ export class DeviceList extends LitElement {
         <td>${item.sku}</td>
         <td>${power_switch}</td>
         <td>${color_picker}</td>
-        <td>${this._render_white(item)}</td>
+        <td>${white}</td>
         <td>${brightness}</td>
-        <td>${unreachable ? nothing : this._render_effects(item)}</td>
-        <td><tt>${item.id}</tt></td>
-        <td style="width: 10em">${updated}</td>
+        <td>${effects}</td>
+        <td>${this._render_id(item)}</td>
+        <td style="width: 10em">${this._render_updated(item)}</td>
         <td>${this._render_status(item)}</td>
       </tr>`;
+  }
+
+  _toggle_open(e) {
+    const { id } = e.currentTarget.dataset;
+    if (!this._open.delete(id)) {
+      this._open.add(id);
+    }
+    this.requestUpdate();
+  }
+
+  // One device in the list: the tile switches it, the rest opens it
+  _render_entry = (item) => {
+    const open = this._open.has(item.id);
+    const { label, level } = this._status(item);
+
+    return html`
+      <li class="device-entry">
+        <div class="device-name">
+          ${this._render_icon(item)}
+          <button
+            type="button"
+            class="device-open"
+            aria-expanded=${open}
+            data-id=${item.id}
+            @click=${this._toggle_open}>
+            <span>
+              <span class="d-block">${item.name}</span>
+              <span class="d-block small text-body-secondary">${this._summarize_state(item)}</span>
+              ${item.state && level === 'is-bad'
+                ? html`<span class="d-block small device-state is-bad">${label}</span>`
+                : nothing}
+            </span>
+          </button>
+        </div>
+        ${open ? this._render_details(item) : nothing}
+      </li>`;
+  }
+
+  _render_details(item) {
+    const { color_picker, brightness, white, effects } = this._controls(item);
+    const level = this._shown(item.id, 'brightness', item.state?.brightness);
+    const kelvin = this._shown(item.id, 'kelvin', item.state?.kelvin);
+    const control = (name, input) => input === nothing
+      ? nothing
+      : html`<div><span class="small text-body-secondary">${name}</span>${input}</div>`;
+    const fact = (name, value) => value === nothing || value === null
+      ? nothing
+      : html`<dt>${name}</dt><dd>${value}</dd>`;
+
+    return html`
+      <div class="device-details">
+        ${control('Effect', effects)}
+        ${control(level === undefined ? 'Brightness' : `Brightness (${level}%)`, brightness)}
+        ${control(kelvin ? `White (${kelvin} K)` : 'White', white)}
+        ${control('Color', color_picker)}
+        <dl>
+          ${fact('Status', this._render_status(item))}
+          ${fact('Last updated', this._render_updated(item))}
+          ${fact('Model', item.sku)}
+          ${fact('IP', item.ip)}
+          ${fact('ID', this._render_id(item))}
+        </dl>
+      </div>`;
+  }
+
+  _render_table(items) {
+    return html`
+      <div class="table-responsive">
+        <table class="table table-sm align-middle">
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col">IP</th>
+              <th scope="col">SKU</th>
+              <th scope="col">Power</th>
+              <th scope="col">Color</th>
+              <th scope="col">White</th>
+              <th scope="col">Brightness</th>
+              <th scope="col">Effect</th>
+              <th scope="col">ID</th>
+              <th scope="col">Last Updated</th>
+              <th scope="col">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${repeat(items, (item) => item.id, this._render_row)}
+          </tbody>
+        </table>
+      </div>`;
   }
 
   _render_device_list = (devices) => {
@@ -505,28 +740,9 @@ export class DeviceList extends LitElement {
       ${repeat(groups, ([room]) => room, ([room, items]) => html`
         <section class="device-room-section mb-4">
           ${headings ? html`<h2>${room}</h2>` : nothing}
-          <div class="table-responsive">
-            <table class="table table-sm align-middle">
-              <thead>
-                <tr>
-                  <th scope="col">Name</th>
-                  <th scope="col">IP</th>
-                  <th scope="col">SKU</th>
-                  <th scope="col">Power</th>
-                  <th scope="col">Color</th>
-                  <th scope="col">White</th>
-                  <th scope="col">Brightness</th>
-                  <th scope="col">Effect</th>
-                  <th scope="col">ID</th>
-                  <th scope="col">Last Updated</th>
-                  <th scope="col">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${repeat(items, (item) => item.id, this._render_item)}
-              </tbody>
-            </table>
-          </div>
+          ${LIST_LAYOUT.matches
+            ? html`<ul class="device-entries">${repeat(items, (item) => item.id, this._render_entry)}</ul>`
+            : this._render_table(items)}
         </section>
       `)}`;
   }

@@ -4,16 +4,19 @@ use crate::ble::{
 };
 use crate::lan_api::{DeviceColor, DeviceStatus};
 use crate::platform_api::{from_json, DeviceType};
+use crate::service::command_check::Route;
 use crate::service::device::{BrightnessSource, Device, SOLID_COLOUR_MODE};
+use crate::service::lamp_command::LampCommand;
 use crate::service::segment_resend::MissedSegments;
 use crate::service::state::StateHandle;
-use crate::undoc_api::{ms_timestamp, DeviceEntry, LoginAccountResponse, ParsedOneClick};
+use crate::undoc_api::{DeviceEntry, LoginAccountResponse, ParsedOneClick};
 use crate::UndocApiArguments;
 use anyhow::Context;
 use async_channel::Receiver;
 use chrono::Utc;
 use mosquitto_rs::{Event, QoS};
 use serde::{Deserialize, Deserializer};
+use serde_json::{json, Value as JsonValue};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,7 +27,14 @@ pub struct IotClient {
     client: mosquitto_rs::Client,
     /// Kept up to date by the subscriber loop, and shared with every clone
     connected: Arc<AtomicBool>,
+    /// Takes the messages in place of a broker
+    #[cfg(test)]
+    published: Option<Published>,
 }
+
+/// The `msg` of each message, in a test
+#[cfg(test)]
+pub(crate) type Published = Arc<std::sync::Mutex<Vec<JsonValue>>>;
 
 impl IotClient {
     /// Whether a command published now would reach Govee
@@ -41,9 +51,19 @@ impl IotClient {
             Self {
                 client,
                 connected: connected.clone(),
+                published: None,
             },
             connected,
         )
+    }
+
+    /// A client that keeps what it is told to publish to a device
+    #[cfg(test)]
+    pub(crate) fn recording_for_test(client: mosquitto_rs::Client) -> (Self, Published) {
+        let (mut iot, _) = Self::for_test(client);
+        let published = Published::default();
+        iot.published = Some(published.clone());
+        (iot, published)
     }
 
     pub fn is_device_compatible(&self, device: &DeviceEntry) -> bool {
@@ -51,161 +71,59 @@ impl IotClient {
     }
 
     pub async fn request_status_update(&self, device: &DeviceEntry) -> anyhow::Result<()> {
-        let device_topic = device.device_topic()?;
-
-        self.client
-            .publish(
-                device_topic,
-                serde_json::to_string(&serde_json::json!({
-                    "msg": {
-                        "cmd": "status",
-                        "cmdVersion": 2,
-                        "transaction": format!("v_{}000", ms_timestamp()),
-                        "type": 0,
-                    }
-                }))?,
-                QoS::AtMostOnce,
-                false,
-            )
-            .await?;
-
-        Ok(())
+        let msg = json!({
+            "cmd": "status",
+            "cmdVersion": 2,
+            "transaction": new_transaction(),
+            "type": 0,
+        });
+        self.publish(device, msg).await
     }
 
-    pub async fn set_power_state(&self, device: &DeviceEntry, on: bool) -> anyhow::Result<()> {
-        log::trace!("set_power_state for {} to {on}", device.device);
-        let device_topic = device.device_topic()?;
+    /// A brightness is a percentage for most models, see
+    /// `Device::iot_brightness_to_send`. A light may answer with a report that
+    /// carries the same `transaction`, which has to be a new one.
+    pub async fn send_lamp_command(
+        &self,
+        device: &DeviceEntry,
+        command: LampCommand,
+        transaction: &str,
+    ) -> anyhow::Result<()> {
+        log::trace!("sending {command:?} to {}", device.device);
+        let (cmd, data) = command.iot_message(&device.sku);
+        self.send_command(device, cmd, data, transaction)
+            .await
+            .with_context(|| format!("sending {command:?} through AWS IoT"))
+    }
 
-        fn pwr(is_on: bool, on: u8, off: u8) -> u8 {
-            if is_on {
-                on
-            } else {
-                off
-            }
+    async fn send_command(
+        &self,
+        device: &DeviceEntry,
+        cmd: &str,
+        data: JsonValue,
+        transaction: &str,
+    ) -> anyhow::Result<()> {
+        let msg = json!({
+            "cmd": cmd,
+            "data": data,
+            "cmdVersion": 0,
+            "transaction": transaction,
+            "type": 1,
+        });
+        self.publish(device, msg).await
+    }
+
+    async fn publish(&self, device: &DeviceEntry, msg: JsonValue) -> anyhow::Result<()> {
+        let device_topic = device.device_topic()?;
+        #[cfg(test)]
+        if let Some(published) = &self.published {
+            published.lock().unwrap().push(msg);
+            return Ok(());
         }
-
-        let power_state = match device.sku.as_str() {
-            "H5080" | "H5083" => pwr(on, 17, 16),
-            _ => pwr(on, 1, 0),
-        };
-
+        let payload = serde_json::to_string(&json!({ "msg": msg }))?;
         self.client
-            .publish(
-                device_topic,
-                serde_json::to_string(&serde_json::json!({
-                    "msg": {
-                        "cmd": "turn",
-                        "data": {
-                            "val": power_state,
-                        },
-                        "cmdVersion": 0,
-                        "transaction": format!("v_{}000", ms_timestamp()),
-                        "type": 1,
-                    }
-                }))?,
-                QoS::AtMostOnce,
-                false,
-            )
-            .await
-            .context("IotClient::set_power_state")?;
-        Ok(())
-    }
-
-    /// `value` is a percentage for most models, see `Device::iot_brightness_to_send`
-    pub async fn set_brightness(&self, device: &DeviceEntry, value: u8) -> anyhow::Result<()> {
-        log::trace!("set_brightness for {} to {value}", device.device);
-        let device_topic = device.device_topic()?;
-        self.client
-            .publish(
-                device_topic,
-                serde_json::to_string(&serde_json::json!({
-                    "msg": {
-                        "cmd": "brightness",
-                        "data": {
-                            "val": value,
-                        },
-                        "cmdVersion": 0,
-                        "transaction": format!("v_{}000", ms_timestamp()),
-                        "type": 1,
-                    }
-                }))?,
-                QoS::AtMostOnce,
-                false,
-            )
-            .await
-            .context("IotClient::set_brightness")?;
-        Ok(())
-    }
-
-    pub async fn set_color_temperature(
-        &self,
-        device: &DeviceEntry,
-        kelvin: u32,
-    ) -> anyhow::Result<()> {
-        log::trace!("set_color_temperature for {} to {kelvin}", device.device);
-        let device_topic = device.device_topic()?;
-
-        self.client
-            .publish(
-                device_topic,
-                serde_json::to_string(&serde_json::json!({
-                    "msg": {
-                        "cmd": "colorwc",
-                        "data": {
-                            "color": {
-                                "r": 0,
-                                "g": 0,
-                                "b": 0,
-                            },
-                            "colorTemInKelvin": kelvin,
-                        },
-                        "cmdVersion": 0,
-                        "transaction": format!("v_{}000", ms_timestamp()),
-                        "type": 1,
-                    }
-                }))?,
-                QoS::AtMostOnce,
-                false,
-            )
-            .await
-            .context("IotClient::set_color_temperature")?;
-        Ok(())
-    }
-
-    pub async fn set_color_rgb(
-        &self,
-        device: &DeviceEntry,
-        r: u8,
-        g: u8,
-        b: u8,
-    ) -> anyhow::Result<()> {
-        log::trace!("set_color_rgb for {} to {r},{g},{b}", device.device);
-        let device_topic = device.device_topic()?;
-
-        self.client
-            .publish(
-                device_topic,
-                serde_json::to_string(&serde_json::json!({
-                    "msg": {
-                        "cmd": "colorwc",
-                        "data": {
-                            "color":{
-                                "r": r,
-                                "g": g,
-                                "b": b,
-                            },
-                            "colorTemInKelvin": 0,
-                        },
-                        "cmdVersion": 0,
-                        "transaction": format!("v_{}000", ms_timestamp()),
-                        "type": 1,
-                    }
-                }))?,
-                QoS::AtMostOnce,
-                false,
-            )
-            .await
-            .context("IotClient::set_color_rgb")?;
+            .publish(device_topic, payload, QoS::AtMostOnce, false)
+            .await?;
         Ok(())
     }
 
@@ -214,29 +132,33 @@ impl IotClient {
         device: &DeviceEntry,
         commands: Vec<String>,
     ) -> anyhow::Result<()> {
-        log::trace!("send_real for {} to {commands:?}", device.device);
-        let device_topic = device.device_topic()?;
-
-        self.client
-            .publish(
-                device_topic,
-                serde_json::to_string(&serde_json::json!({
-                    "msg": {
-                        "cmd": "ptReal",
-                        "data": {
-                            "command": commands,
-                        },
-                        "cmdVersion": 0,
-                        "transaction": format!("v_{}000", ms_timestamp()),
-                        "type": 1,
-                    }
-                }))?,
-                QoS::AtMostOnce,
-                false,
-            )
+        self.send_frames("ptReal", device, commands)
             .await
-            .context("IotClient::send_real")?;
-        Ok(())
+            .context("IotClient::send_real")
+    }
+
+    /// The message in which some devices report and take what they share with
+    /// the Govee app, such as the oscillation of a fan
+    pub async fn send_multi_sync(
+        &self,
+        device: &DeviceEntry,
+        commands: Vec<String>,
+    ) -> anyhow::Result<()> {
+        self.send_frames("multiSync", device, commands)
+            .await
+            .context("IotClient::send_multi_sync")
+    }
+
+    async fn send_frames(
+        &self,
+        cmd: &str,
+        device: &DeviceEntry,
+        commands: Vec<String>,
+    ) -> anyhow::Result<()> {
+        log::trace!("{cmd} for {} to {commands:?}", device.device);
+        let data = json!({ "command": commands });
+        self.send_command(device, cmd, data, &new_transaction())
+            .await
     }
 
     pub async fn activate_one_click(&self, item: &ParsedOneClick) -> anyhow::Result<()> {
@@ -375,6 +297,8 @@ async fn connect_iot_client(
         .set_iot_client(IotClient {
             client: client.clone(),
             connected: connected.clone(),
+            #[cfg(test)]
+            published: None,
         })
         .await;
 
@@ -492,9 +416,24 @@ struct Packet {
     cmd: Option<String>,
     /// This is an embedded json string
     msg: Option<String>,
+    /// Of the command that this answers, if it does. Any other report has one
+    /// of its own.
+    #[serde(default, deserialize_with = "text_or_nothing")]
+    transaction: Option<String>,
     #[serde(deserialize_with = "state_with_repeated_keys")]
     state: StateUpdate,
     op: Option<OpData>,
+}
+
+/// Anything but text is left out, so that it cannot cost the whole packet
+fn text_or_nothing<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(match JsonValue::deserialize(deserializer)? {
+        JsonValue::String(text) => Some(text),
+        _ => None,
+    })
 }
 
 /// Reads the `state` object even when it repeats a key. The H7171 kettle sends
@@ -656,6 +595,15 @@ impl Packet {
                 .op
                 .as_ref()
                 .is_some_and(|op| op.command.iter().any(Base64HexBytes::is_mode_command))
+    }
+
+    /// Whether other bars of the lamp were lit, which it does not name either
+    fn announces_bar_change(&self, sku: &str) -> bool {
+        crate::light_bars::has_light_bars(sku)
+            && self
+                .op
+                .as_ref()
+                .is_some_and(|op| op.command.iter().any(Base64HexBytes::is_light_bar_command))
     }
 }
 
@@ -839,6 +787,12 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
                 GoveeBlePacket::NotifySegmentColors(report) => {
                     device.set_segment_colors(&report);
                 }
+                GoveeBlePacket::NotifyLitBars(bars) => {
+                    device.set_lit_bars(bars);
+                }
+                GoveeBlePacket::NotifyOscillation(report) => {
+                    device.set_oscillation(report);
+                }
                 GoveeBlePacket::NotifyKettleBaseStatus(status) => {
                     device.set_kettle_base_status(status);
                 }
@@ -913,8 +867,10 @@ fn merge_iot_packet(device: &mut Device, sku: &str, packet: &Packet) {
         state.on = on;
         state_updated = true;
     }
+    device.note_account_report(packet.transaction.as_deref(), state_updated);
     device.check_commands(on, packet.state.brightness.map(|_| state.brightness));
     if state_updated {
+        device.note_power_report(state.on, Route::Iot);
         device.set_iot_device_status(state);
     } else if let Some(mode) = packet.state.mode {
         // Kept without a new time: the mode says nothing about the rest
@@ -1016,7 +972,8 @@ async fn run_iot_subscriber(
                                 merge_iot_packet(&mut device, sku, &packet);
                                 let missed =
                                     missed_segments(&mut device, sku, &packet, Instant::now());
-                                let mode_change = (packet.announces_mode_change()
+                                let mode_change = ((packet.announces_mode_change()
+                                    || packet.announces_bar_change(sku))
                                     && matches!(device.device_type(), DeviceType::Light))
                                 .then(|| device.note_mode_change());
                                 let queries = readback_dedup.filter(
@@ -1103,7 +1060,7 @@ async fn run_iot_subscriber(
     Ok(())
 }
 
-fn new_transaction() -> String {
+pub(crate) fn new_transaction() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static LAST: AtomicU64 = AtomicU64::new(0);
     let now = std::time::SystemTime::now()
@@ -1140,6 +1097,7 @@ fn refresh_transactions(value: &mut serde_json::Value) {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::service::command_check::Setting;
 
     /// Trimmed from a live H607C `cmd:"status"` push (2026-08-04 capture,
     /// proof/pr38-runtime-iot-trace.log): `mode` rides at the top level of
@@ -1194,6 +1152,65 @@ mod test {
         assert_eq!(packet.state.brightness, Some(100));
     }
 
+    /// fleshinachair/govee2mqtt-revived#88
+    #[test]
+    fn a_light_that_comes_on_by_itself_is_counted() {
+        let mut light = Device::new("H6062", "AA:BB:CC:DD:EE:FF:60:62");
+        let mut switched_on_after = |state: JsonValue| {
+            let packet: Packet = serde_json::from_value(json!({
+                "sku": "H6062",
+                "device": "AA:BB:CC:DD:EE:FF:60:62",
+                "cmd": "status",
+                "state": state,
+            }))
+            .unwrap();
+            merge_iot_packet(&mut light, "H6062", &packet);
+            light.outside_changes.counts().switched_on
+        };
+        let on = json!({"onOff": 1, "brightness": 75, "mode": 21});
+        assert_eq!(switched_on_after(on.clone()), 0, "nothing known before");
+        assert_eq!(switched_on_after(json!({"onOff": 0, "brightness": 75})), 0);
+        assert_eq!(switched_on_after(json!({"mode": 4})), 0);
+        assert_eq!(switched_on_after(on.clone()), 1);
+        assert_eq!(switched_on_after(on), 1, "it was on");
+
+        // One that the bridge has just sent something to
+        let mut light = Device::new("H6062", "AA:BB:CC:DD:EE:FF:60:63");
+        for state in [json!({"onOff": 0}), json!({"onOff": 1})] {
+            light.note_command(Route::Iot, Setting::Power(true));
+            let packet = json!({"sku": "H6062", "device": "x", "state": state});
+            let packet: Packet = serde_json::from_value(packet).unwrap();
+            merge_iot_packet(&mut light, "H6062", &packet);
+        }
+        assert_eq!(light.outside_changes.counts().switched_on, 0);
+    }
+
+    #[test]
+    fn a_report_with_the_transaction_of_a_command_answers_it() {
+        use crate::service::account_commands::Due;
+        const ID: &str = "AA:BB:CC:DD:EE:FF:60:75";
+        let mut light = Device::new("H6072", ID);
+        let command = LampCommand::Power(false);
+        let mut settled_by = |transaction: JsonValue| {
+            light
+                .account_commands
+                .sent(ID, command, "v_1".to_string(), false);
+            let packet: Packet = serde_json::from_value(json!({
+                "sku": "H6072",
+                "device": ID,
+                "cmd": "status",
+                "transaction": transaction,
+                "state": {"onOff": 0}
+            }))
+            .unwrap();
+            merge_iot_packet(&mut light, "H6072", &packet);
+            light.account_commands.answer_is_due("v_1", true) == Due::Settled
+        };
+        assert!(settled_by(json!("v_1")));
+        assert!(!settled_by(json!("o_2")));
+        assert!(!settled_by(json!(3)), "and the report is still read");
+    }
+
     /// Payloads without the field (e.g. relayed devStatus shapes) must not
     /// invent one: `mode` stays `None` rather than defaulting to a number.
     #[test]
@@ -1204,6 +1221,26 @@ mod test {
         )
         .unwrap();
         assert_eq!(packet.state.mode, None);
+    }
+
+    /// The arc is one from homebridge-plugins/homebridge-govee#1334
+    #[test]
+    fn a_tower_fan_reports_its_oscillation() {
+        let mut fan = Device::new("H7107", "AA:BB:CC:DD:EE:FF:71:07");
+        let frame = Base64HexBytes::with_bytes(vec![0xaa, 0x1d, 1, 0x03, 0x32, 0x03, 0xe8])
+            .base64()
+            .remove(0);
+        let packet: Packet = serde_json::from_value(serde_json::json!({
+            "sku": "H7107",
+            "device": "AA:BB:CC:DD:EE:FF:71:07",
+            "cmd": "multiSync",
+            "state": {},
+            "op": {"command": [frame]}
+        }))
+        .unwrap();
+        merge_iot_packet(&mut fan, "H7107", &packet);
+        assert_eq!(fan.oscillation(), Some(true));
+        assert_eq!(fan.oscillation_arc(), Some([0x03, 0x32, 0x03, 0xe8]));
     }
 
     /// fleshinachair/govee2mqtt-revived#13: AWS IoT reported 159 for a strip
@@ -1926,6 +1963,42 @@ mod energy_test {
         .unwrap();
         assert!(packet.state.answers_other_client());
         assert_eq!(packet.state.uptime_seconds(), Some(325070));
+    }
+
+    /// Trimmed from an H6046 (Wi-Fi 1.02.00): the report after a "turn on" with
+    /// only its right bar lit, then how it acknowledges a bar command
+    #[test]
+    fn a_light_bar_report_says_which_bars_are_lit() {
+        let mut device = Device::new("H6046", "AA:BB:CC:DD:EE:FF:60:46");
+        let packet = |command: &str, body: &[u8]| -> Packet {
+            let frames = Base64HexBytes::with_bytes(body.to_vec()).base64();
+            let json = serde_json::json!({
+                "sku": "H6046", "device": "AA:BB:CC:DD:EE:FF:60:46", "cmd": command,
+                "state": {}, "op": {"command": frames},
+            });
+            from_json(json.to_string()).unwrap()
+        };
+        device.note_toggle_request("rightBar", false);
+        device.note_toggle_request("leftBar", false);
+        let report = packet("status", &[0xaa, 0x33, 0x10]);
+        merge_iot_packet(&mut device, "H6046", &report);
+        let bars = device.lit_bars.unwrap();
+        assert_eq!((bars.left, bars.right), (false, true));
+        assert_eq!(device.requested_toggle("leftBar"), None, "confirmed");
+        assert_eq!(device.requested_toggle("rightBar"), Some(false));
+        assert!(!report.announces_bar_change("H6046"));
+
+        // It does not name the bars, so the lamp is asked for its status
+        let ack = packet("ptReal", &[0x33, 0x33, 0x00]);
+        merge_iot_packet(&mut device, "H6046", &ack);
+        assert_eq!(device.lit_bars, Some(bars));
+        assert!(ack.announces_bar_change("H6046"));
+        assert!(!ack.announces_bar_change("H6061"));
+
+        // Elsewhere the same bytes may mean something else
+        let mut other = Device::new("H6061", "AA:BB:CC:DD:EE:FF:60:61");
+        merge_iot_packet(&mut other, "H6061", &report);
+        assert_eq!(other.lit_bars, None);
     }
 
     #[test]

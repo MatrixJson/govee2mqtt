@@ -1,7 +1,7 @@
-name: Watch Extended and wez
+name: Watch other Govee projects
 
-# Mondays: if govee2mqtt-extended or wez/govee2mqtt has something new, open an
-# issue listing it.
+# Mondays: if govee2mqtt-extended, wez/govee2mqtt or another Govee project has
+# something new, open an issue listing it.
 # See scripts/watch-extended.sh.
 
 on:

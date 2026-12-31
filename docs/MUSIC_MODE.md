@@ -152,6 +152,15 @@ ten styles switched this way and looked like the app's by eye; `01 01 00 ff 00`
 made Energic react in green only. Sway switches over LAN, though the Platform
 API answers success and leaves the light on its previous style.
 
+The H6022 and H612F take the same kind of frame, and theirs goes through the Govee
+account first, as that is how owners tried it
+([lasswellt/govee-homeassistant#186](https://github.com/lasswellt/govee-homeassistant/issues/186),
+[#215](https://github.com/lasswellt/govee-homeassistant/issues/215)). Without the
+account it goes over LAN, and otherwise the Platform API is asked as before. The
+`parameter` byte is `00` on these. The id of Spectrum and Rolling on the H6022 is
+the one in Govee's own list for the lamp; another source has them the other way
+round.
+
 ## Supported devices
 
 Music styles are selected on the wire by a **profile id** that is
@@ -169,9 +178,11 @@ SKUs, and ids are not portable. The mapped SKUs live in
 | H61E5 | COB strip, 36 ICs | fragmented, 17 | Rhythm, Spectrum, Energic, Rolling (all inline), Sprouting, Shiny, Separation, Hopping (background), Piano Keys, Fountain, Day and Night |
 | H8057 | Flood lights, four heads | fragmented, 17 | Waves, Shiny, Hopping (background), Flow, Colorful |
 | H2800 | Monitor light bar | read-back only, styles over LAN | Rhythm, Rolling, Smudge, Wave, MusicSurround, Hopping, Energic, Gradient Movement, Cover, Sway |
+| H6022 | Table lamp | styles through the account or LAN, no palette | Rhythm, Rolling, Energic, Spectrum |
+| H612F | LED strip | styles through the account or LAN, no palette; not confirmed | Rhythm, Sprouting, Shiny |
 
 The style ids above were captured from app traffic and visually verified
-on these SKUs. The palette frames themselves have live runtime
+on these SKUs, except the H6022 and H612F. The palette frames themselves have live runtime
 verification on H607C only (2- and 5-colour writes, confirmed by the
 device's IoT echo and `aa 05 13` read-back — see `proof/`); on H6020 and
 H60B0 they rely on the shared classic dialect and golden tests against

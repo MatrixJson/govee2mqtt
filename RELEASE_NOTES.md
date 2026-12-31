@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): eighty-seventh pre-release
+# Govee to MQTT (Revived): ninety-sixth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -16,8 +16,11 @@ H6104, brightness reads back correctly, whether set from Home Assistant, the
 Govee app or Alexa; the H1250's main light and ring switch separately; segment
 colour and `set-pixels` work over the LAN on an H706C;
 **Unavailable When LAN Stops Answering** marked an H706B unavailable and
-brought it back; and a lamp added while the bridge was running gained its name
-and effects without a restart.
+brought it back; a lamp added while the bridge was running gained its name
+and effects without a restart; an H6602 sync box shows the scene picked in the
+Govee app and the right brightness, and stays off once switched off; an H6076 whose
+power was cut went to Missing in Home Assistant after 15 minutes, and back to
+Available with the power; and the two bars of an H6046 switch one by one.
 Take a Home Assistant backup first. Moving from wez's add-on: see
 [the migration steps](README.md#migrating-from-wezgovee2mqtt-zero-entity-loss).
 What to try, and how to report it: [TESTING.md](TESTING.md).
@@ -29,6 +32,197 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the ninety-fifth pre-release
+
+* **A light that ignores "off" over the LAN is switched off through Govee's cloud.**
+  Some lights answer over the LAN and do nothing they are told there. One that still
+  says it is on after three times "off" now gets it once more, through your Govee
+  account or API key. That takes about 5 seconds. "On" is never repeated this way, and
+  nothing changes for a light that does as it is told. From Cweatherington's log of an
+  H70A1 (#87); not tried on a real light yet.
+* **The web page shows what is on.** The tile beside a name is filled when the device
+  is on and an outline when it is off, for plugs too. It changes as soon as you tap it,
+  and so do the words. What cannot be switched has only an icon. Suggested by jknysz
+  (#93).
+* **Color on the web page follows the white.** With the light on white, it went on
+  showing an earlier colour. Found by jknysz (#94).
+* A device that went silent reads `Last seen: On` on the web page, and its icon is
+  dimmed (#57). A Bluetooth-only device of an unknown model has a Bluetooth icon
+  instead of a light bulb (#93). Both suggested by jknysz.
+
+## New since the ninety-fourth pre-release
+
+* **The web page works on a phone.** On phones and tablets your devices are now a
+  list: the tile switches a light, and a tap on its name opens its brightness, white,
+  colour, effect and details. A computer keeps the table. Proposed by jknysz (#93).
+* **Scrolling past a slider no longer changes a light.** On a touchscreen, a swipe
+  that began on a slider scrolled the page and also sent the new value to the light.
+  Reported by jknysz (#92).
+* **The web page says `Missing` too.** A light without power went on showing a green
+  **Local network** there, while its Status sensor in Home Assistant read Missing.
+  Found by jknysz, who also cut the power to a real H6076 to check that sensor (#57).
+* **H6076: scenes go over the LAN first.** Through Govee's cloud the lamp accepted
+  them and did nothing. Needs LAN control; without it, nothing changes. `Music:`
+  effects still go through the cloud. Tried by jknysz on their lamp (#91).
+* **H6046: a switch for each bar**, Left Bar and Right Bar. Needs your Govee email and
+  password. Written by brianegge, who tried it on their own lamp (#90).
+* **H61A2: segments work over the LAN**, and without an API key. Written by brianegge,
+  who measured each segment on a 5 m rope (#89). The bridge itself has not been tried
+  with it yet.
+* Device IDs on the web page are shortened to their end. Click or tap one to see all
+  of it.
+
+## New since the ninety-third pre-release
+
+* **The log says when something else switched a light.** Two owners have lights that
+  come on, or stay on, by themselves (#87, #88), and Home Assistant does not show why.
+  Now you find a line such as `Wall glide was switched on, but not by this bridge`,
+  and **Report a problem** counts them. The
+  [FAQ](docs/FAQ.md#a-light-turns-on-or-off-by-itself-what-did-it) says where to look
+  next.
+* **A light switched off during a fade stays off.** If you switched a light off by hand
+  or in the Govee app while Home Assistant was fading it, the next step of the fade
+  could switch it on again. This was ours, since fades were added in November, and
+  only for lights with LAN control.
+* **Checked: the bridge does not switch lights on by itself.** A new test goes through
+  every Wi-Fi model in our table, and fails if the bridge sends one anything but a
+  question while nobody is using it.
+
+## New since the ninety-second pre-release
+
+* **A scene started on a light that is off keeps its name.** Govee's API key service
+  can go on saying "off" for several seconds after the light has come on. The bridge
+  took that as the end of the scene, so Home Assistant showed no effect while it was
+  playing. Now such a late "off" no longer counts in the first 25 seconds, unless the
+  light has been switched off since. This affected lights that the bridge reads with
+  your API key. Found by brianegge on an H6602 (#85); not tried on a real light yet.
+
+## New since the ninety-first pre-release
+
+* **H6602 sync box: a scene picked in the Govee app shows up in Home Assistant**,
+  within about a minute. Written by brianegge, who tried it on their own box (#85).
+  Needs your Govee email and password. It does not use your API key's request limit,
+  and no other model is asked.
+* **H6602 and H7145: what only the API key service reports stays up to date.** Both
+  are asked for a report every minute, the H7145 for its Tank Empty sensor since the
+  seventy-third pre-release. That kept the bridge from reading the API key service
+  every 15 minutes, as it does for other devices.
+* **One scene list that fails no longer costs a light all of its effects.** Govee
+  keeps DIY scenes on a list of their own. If either list could not be read, the
+  light could be left without effects. Now you get those of the other list.
+* **A light that is on no longer shows as off** when Govee's reply leaves out whether
+  it is on.
+
+The last two were found in
+[govee2mqtt-extended](https://github.com/florianhorner/govee2mqtt-extended). Nobody
+has reported them here, and only the scene of the H6602 has been tried on a real
+device.
+
+## New since the ninetieth pre-release
+
+* **A new setting for lights that do not react at times: Repeat Missed Commands**
+  (`repeat_missed_commands`). It is for lights without LAN control, which get their
+  commands through your Govee account, where some get lost. A command that such a
+  light does not answer is sent once more. A light that misses three in a row is
+  controlled with your API key for a day.
+  * **It is off, and nothing changes until you turn it on.** Nobody has tried it on
+    a real light yet.
+  * "On" is never sent twice, so that a light somebody has just switched off by hand
+    does not come back on.
+  * Lights with LAN control do not need it: what they miss is always sent again.
+* **The log suggests that setting** for a light that often misses commands, once for
+  each light.
+* **Finding the right setting is easier.** The
+  [configuration page](https://github.com/fleshinachair/govee2mqtt-revived/blob/main/docs/CONFIG.md#which-setting-do-i-need)
+  now starts with a list of problems and the setting for each.
+* **Report a problem** shows how often each light answered a command, which tells us
+  which models this can be relied on for.
+
+The idea comes from
+[homebridge-govee](https://github.com/homebridge-plugins/homebridge-govee) and
+[lasswellt/govee-homeassistant](https://github.com/lasswellt/govee-homeassistant).
+
+## New since the eighty-ninth pre-release
+
+Four fixes for things that owners and developers worked out in two other projects,
+[govee2mqtt-extended](https://github.com/florianhorner/govee2mqtt-extended) and
+[lasswellt/govee-homeassistant](https://github.com/lasswellt/govee-homeassistant).
+Thank you to both.
+
+* **The bridge finds an MQTT broker that starts after it**, for instance after a
+  power cut. The connection could get stuck after a first failed attempt, and then
+  it took up to an hour before the bridge gave up and was restarted (perhaps
+  wez#402). Found by cchip201 for govee2mqtt-extended.
+* **A colour, white or brightness that a light missed on the LAN is sent once
+  more.** Until now only on and off were repeated. This is for every light with LAN
+  control. A light that says it is off is left alone.
+* **Ceiling light H60A6: it stays off again with firmware 1.00.48** (wez#747). That
+  firmware restarts the light when it is switched over the LAN, and 20 seconds
+  later it is back on. For firmware 1.00.42 to 1.00.48, on and off now go through
+  your Govee account or API key. Everything else stays on the LAN. Govee's own fix
+  is firmware 1.00.49, which is switched over the LAN as before.
+* **String lights with more than 16 bulbs: the far ones can be set one by one.**
+  The last release did this for the H7026. Now it also covers the H7038, where an
+  owner has reached all 30 bulbs this way, and other lights for which Govee lists
+  17 to 32 segments, such as the H702B (wez#473) and perhaps the H705D (wez#701).
+  **Nobody has tried it on those yet.** Needs your Govee email and password; without
+  them those lights work as before. The far bulbs have no brightness of their own,
+  so the bridge darkens their colour.
+
+**None of this has been tried on a real device with this bridge yet.**
+
+## New since the eighty-eighth pre-release
+
+Five models gain something that owners worked out in two other projects,
+[lasswellt/govee-homeassistant](https://github.com/lasswellt/govee-homeassistant)
+and [Kosztyk/govee_native](https://github.com/Kosztyk/govee_native). Thank you to
+both, and to the owners who tested there. Each fix is limited to the models named.
+
+* **H7105 and H7107 tower fans: oscillation works.** Govee's API key service says
+  "success", but the fan does nothing, and one owner's fan even dropped off the
+  Wi-Fi (wez#709). The command now goes through your Govee account, the way the
+  Govee app sends it. It keeps the swing angle that you set in the app, and the
+  switch follows the app and the remote. An owner confirmed these commands on an
+  H7107. **Needs your Govee email and password.**
+* **H7026 string lights: bulbs 17 to 30 can be set one by one.** Until now a colour
+  for one of them coloured the whole string (wez#733). An owner set bulbs 2, 15, 17
+  and 30 this way. These bulbs have no brightness of their own yet, so the bridge
+  darkens their colour instead. Needs your Govee email and password, or the light on
+  the LAN.
+* **H6022 and H612F: music effects.** With Govee's API key service the H6022 went
+  dark in music mode (wez#442), and the H612F did nothing. An H6022 owner confirmed
+  that the new way keeps the lamp lit. **Nobody has tried it on an H612F yet.** On
+  the H6022, tell us if Spectrum and Rolling are swapped: the sources disagree.
+  Needs your Govee email and password, or the light on the LAN.
+* **H7076 wall light: 4 segments instead of 15.** An owner tried them all, and the
+  other 11 do nothing. Their entities go away. If yours has more that work, set
+  [`segment_counts`](docs/CONFIG.md) and tell us.
+* **H7124 air purifier: a switch for the display light.** Tested on two units in
+  Govee Native. **Needs your Govee email and password.**
+
+**None of this has been tried on a real device with this bridge yet.** All other
+models work as before.
+
+## New since the eighty-seventh pre-release
+
+* **Docker: the standalone image has a health check.** `docker ps` now shows
+  whether the bridge works, without any setup. It turns `unhealthy` when the bridge
+  does not answer or has lost the MQTT broker. The check is a new command,
+  `govee health`, and `/api/health` tells other monitors the same. Asked for by
+  magdalar (#84). See [the health check](docs/DOCKER.md#health-check). **If you set
+  the web page's port with `--http-port`** instead of `HTTP_PORT`, the check has to
+  be told as well, or it shows `unhealthy` although all is well. The add-on does
+  not change.
+* **H60A1: the two experimental switches are gone.** konigjanos tried **Main Panel**
+  and **Ring**, and they did nothing. They also found the Govee app saying that a
+  colour lights the panel and the ring, and a white temperature the panel alone. A
+  warm white picked as a colour lights both (#51). See
+  [the FAQ](docs/FAQ.md#the-panel-and-the-ring-of-the-h60a1).
+* **Dropping one stored answer from Govee no longer loses another that is just being
+  saved.** Until now that cost an extra request, for example for a scene list.
+
+The health check works in magdalar's own setup (#84).
 
 ## New since the eighty-sixth pre-release
 
@@ -52,7 +246,8 @@ Unless you turn that on, the main power, brightness and colour work as before.
 
 * **H60A1: experimental switches for the panel and the ring.** Govee's API key
   service cannot light both at once, and konigjanos found that all 13 segments are
-  slices of the ring (#51). The bridge now offers **Main Panel (experimental)** and
+  slices of the ring (#51). (Taken out again in the eighty-eighth: they did
+  nothing.) The bridge now offers **Main Panel (experimental)** and
   **Ring (experimental)**, which send what works on the H1250 and H1270. **Nobody has
   tried this on an H60A1 yet.** They need your Govee account signed in, and start
   disabled: enable them on the lamp's page in Home Assistant. See

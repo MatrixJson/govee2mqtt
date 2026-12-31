@@ -70,6 +70,15 @@ pub fn colour_frame(mask: u32, rgb: [u8; 3]) -> Vec<u8> {
     vec![0x33, 0x05, 0x15, 0x01, r, g, b, 0, 0, 0, 0, 0, m0, m1, m2]
 }
 
+/// The colour frame with a fourth mask byte, for 32 segments instead of 24. On
+/// an H7026 it reached bulb 30 (lasswellt/govee-homeassistant#208).
+pub fn wide_colour_frame(mask: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let [.., m3] = mask.to_le_bytes();
+    let mut frame = colour_frame(mask, rgb);
+    frame.push(m3);
+    frame
+}
+
 /// `33 05 15 02 p m0 m1 m2`: the segments take a brightness, at most 100
 pub fn brightness_frame(mask: u32, percent: u8) -> Vec<u8> {
     let [m0, m1, m2, _] = mask.to_le_bytes();
@@ -121,6 +130,12 @@ mod tests {
         assert_eq!(
             colour_frame(0x0002_0001, [1, 2, 3]),
             [0x33, 0x05, 0x15, 0x01, 1, 2, 3, 0, 0, 0, 0, 0, 0x01, 0x00, 0x02]
+        );
+        // Bulbs 2, 15, 17 and 30 of an H7026 in red, as its owner sent it
+        // (lasswellt/govee-homeassistant#208)
+        assert_eq!(
+            wide_colour_frame(1 << 1 | 1 << 14 | 1 << 16 | 1 << 29, [0xff, 0, 0]),
+            [0x33, 0x05, 0x15, 0x01, 0xff, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x40, 0x01, 0x20]
         );
         assert_eq!(
             brightness_frame(0x8002, 37),

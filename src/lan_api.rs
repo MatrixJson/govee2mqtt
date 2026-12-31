@@ -1198,7 +1198,7 @@ mod tests {
 
     #[test]
     fn schedule_budget_fits_under_confirm_poll_deadline() {
-        // poll_lan_api in state.rs loops on a 5s outer deadline;
+        // confirm_lan_command in state.rs loops on a 5s outer deadline;
         // a full retry cycle must fit inside it.
         let total: Duration = LanQueryPolicy::default().schedule().iter().sum();
         assert!(total < Duration::from_secs(5), "total {total:?}");

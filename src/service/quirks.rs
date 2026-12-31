@@ -168,6 +168,8 @@ pub struct Quirk {
     /// that count is known to be wrong. The `segment_counts` setting still
     /// wins over it.
     pub segment_count_override: Option<u32>,
+    /// See `known_wide_segments_from`
+    pub wide_segments_from: Option<u32>,
     pub device_type: DeviceType,
     pub platform_temperature_sensor_units: Option<TemperatureUnits>,
     pub platform_humidity_sensor_units: Option<HumidityUnits>,
@@ -232,6 +234,7 @@ impl Quirk {
             local_segment_protocol: None,
             default_segment_count: None,
             segment_count_override: None,
+            wide_segments_from: None,
             device_type,
             platform_temperature_sensor_units: None,
             platform_humidity_sensor_units: None,
@@ -328,6 +331,11 @@ impl Quirk {
 
     pub fn with_segment_count_override(mut self, segment_count: u32) -> Self {
         self.segment_count_override = Some(segment_count);
+        self
+    }
+
+    pub fn with_wide_segments_from(mut self, segment: u32) -> Self {
+        self.wide_segments_from = Some(segment);
         self
     }
 
@@ -440,17 +448,6 @@ const SCREEN_SYNC_SKUS: &[&str] = &["H6099"];
 /// True if this SKU gets the screen sync select (see [`SCREEN_SYNC_SKUS`])
 pub fn sku_has_screen_sync_modes(sku: &str) -> bool {
     SCREEN_SYNC_SKUS.contains(&sku)
-}
-
-/// Lamps whose panel and ring may be switched separately like those of an
-/// H1270, but on which nobody has tried it. Once an owner has, move the model
-/// to where it is confirmed, or take it out.
-const UNTRIED_ELEMENT_SWITCH_SKUS: &[&str] = &["H60A1"];
-
-/// True if this SKU gets experimental switches for its panel and its ring (see
-/// [`UNTRIED_ELEMENT_SWITCH_SKUS`])
-pub fn sku_has_untried_element_switches(sku: &str) -> bool {
-    UNTRIED_ELEMENT_SWITCH_SKUS.contains(&sku)
 }
 
 fn load_quirks() -> HashMap<String, Quirk> {
@@ -691,7 +688,10 @@ fn quirk_table() -> Vec<Quirk> {
             .with_local_segments(LocalSegmentProtocol::HexaPtReal, 10),
         Quirk::lan_api_capable_light("H6067", TRIANGLE),
         Quirk::lan_api_capable_light("H6073", FLOOR_LAMP),
-        Quirk::lan_api_capable_light("H6076", FLOOR_LAMP),
+        // Over the Platform API this lamp took scenes without playing them, and
+        // over the LAN it played them at once (Wi-Fi 1.00.34, BLE 1.04.11;
+        // fleshinachair/govee2mqtt-revived#91)
+        Quirk::lan_api_capable_light("H6076", FLOOR_LAMP).with_scenes_over_lan_first(),
         Quirk::lan_api_capable_light("H6078", FLOOR_LAMP),
         Quirk::lan_api_capable_light("H6087", WALL_SCONCE),
         // Woken over the LAN with a colour in the same burst, these resume
@@ -728,7 +728,11 @@ fn quirk_table() -> Vec<Quirk> {
         Quirk::lan_api_capable_light("H619E", STRIP),
         Quirk::lan_api_capable_light("H61A0", STRIP),
         Quirk::lan_api_capable_light("H61A1", STRIP),
-        Quirk::lan_api_capable_light("H61A2", STRIP),
+        // 15 segments on the 5 m rope. Colour and brightness checked on the lamp
+        // over the LAN (BLE 2.07.01, Wi-Fi 2.06.02): each segment changed its
+        // power draw, and bits 15 and 16 did nothing.
+        Quirk::lan_api_capable_light("H61A2", STRIP)
+            .with_local_segments(LocalSegmentProtocol::RgbicPtReal, 15),
         Quirk::lan_api_capable_light("H61A3", STRIP),
         Quirk::lan_api_capable_light("H61A5", STRIP),
         Quirk::lan_api_capable_light("H61A8", STRIP),
@@ -793,7 +797,11 @@ fn quirk_table() -> Vec<Quirk> {
         Quirk::lan_api_capable_light("H61F2", STRIP).with_color_temp_range(2700, 6500),
         Quirk::lan_api_capable_light("H61F5", STRIP).with_color_temp_range(2700, 6500),
         Quirk::lan_api_capable_light("H6811", STRING),
-        Quirk::lan_api_capable_light("H7026", BULB),
+        // wez/govee2mqtt#733: a string of 30 bulbs. Through the Platform API,
+        // bulb 17 and up colour the whole string. Its owner in
+        // lasswellt/govee-homeassistant#208 reached bulbs 2, 15, 17 and 30 one
+        // by one with the app's frame through the account.
+        Quirk::lan_api_capable_light("H7026", BULB).with_wide_segments_from(16),
         Quirk::lan_api_capable_light("H7037", STRING),
         Quirk::lan_api_capable_light("H7039", STRING),
         Quirk::lan_api_capable_light("H7053", OUTDOOR_LAMP),
@@ -820,13 +828,116 @@ fn quirk_table() -> Vec<Quirk> {
     ]
 }
 
+/// Every model in the table
+#[cfg(test)]
+pub(crate) fn known_quirks() -> impl Iterator<Item = &'static Quirk> {
+    QUIRKS.values()
+}
+
 pub fn resolve_quirk(sku: &str) -> Option<&'static Quirk> {
     QUIRKS.get(sku)
+}
+
+/// Segment counts for models that have no quirk, as a quirk would also change
+/// which way their commands go
+const SEGMENT_COUNTS: &[(&str, u32)] = &[
+    // An up/down wall light. An owner tried all 15 that Govee reports: the top,
+    // the bottom, part of the left side, the rest of both sides, and 11 that
+    // did nothing (lasswellt/govee-homeassistant#160)
+    ("H7076", 4),
+];
+
+/// The same as `Quirk::wide_segments_from`, for models that have no quirk
+const WIDE_SEGMENTS_FROM: &[(&str, u32)] = &[
+    // Two strands of 15 bulbs. The Platform API accepts a colour for the second
+    // strand and does nothing. Its owner reached every bulb with the app's
+    // frame through the account (lasswellt/govee-homeassistant#310)
+    ("H7038", 15),
+];
+
+/// From this segment on, counted from 0, the Platform API is known not to set
+/// a segment of this model by itself: it changes the whole light, or nothing.
+/// These go out as the app's own frame, see `Device::needs_wide_mask`.
+pub fn known_wide_segments_from(sku: &str) -> Option<u32> {
+    let listed = || {
+        WIDE_SEGMENTS_FROM
+            .iter()
+            .find(|(model, _)| *model == sku)
+            .map(|(_, first)| *first)
+    };
+    resolve_quirk(sku)
+        .and_then(|quirk| quirk.wide_segments_from)
+        .or_else(listed)
+}
+
+/// The segments a model really has, where Govee is known to report another
+/// number
+pub fn known_segment_count(sku: &str) -> Option<u32> {
+    let listed = || {
+        SEGMENT_COUNTS
+            .iter()
+            .find(|(model, _)| *model == sku)
+            .map(|(_, count)| *count)
+    };
+    resolve_quirk(sku)
+        .and_then(|quirk| quirk.segment_count_override)
+        .or_else(listed)
+}
+
+/// Models and their first and last Wi-Fi firmware on which switching the lamp
+/// over the LAN restarts it
+const RESTARTS_ON_LAN_POWER: &[(&str, [u32; 3], [u32; 3])] = &[
+    // Off leaves it dark for some 20 seconds, then it is back on. For two of
+    // the owners in wez/govee2mqtt#747, on does the same. 1.00.41 is fine there,
+    // and 1.00.49 fixed it. Brightness and colour are not affected.
+    ("H60A6", [1, 0, 42], [1, 0, 48]),
+];
+
+/// Whether switching this lamp over the LAN makes it restart, which may leave
+/// it on. `firmware` is the Wi-Fi version from its LAN scan reply. An affected
+/// model with a version that cannot be read counts as one that does.
+pub fn restarts_on_lan_power(sku: &str, firmware: &str) -> bool {
+    let Some((_, first, last)) = RESTARTS_ON_LAN_POWER
+        .iter()
+        .find(|(model, ..)| *model == sku)
+    else {
+        return false;
+    };
+    let numbers: Option<Vec<u32>> = firmware
+        .trim()
+        .split('.')
+        .map(|part| part.parse().ok())
+        .collect();
+    let version = numbers.and_then(|numbers| <[u32; 3]>::try_from(numbers).ok());
+    version.is_none_or(|version| (*first..=*last).contains(&version))
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn only_the_faulty_firmware_restarts_on_lan_power() {
+        for (firmware, restarts) in [
+            ("1.00.41", false),
+            ("1.00.42", true),
+            ("1.00.48", true),
+            ("1.00.49", false),
+            ("1.01.00", false),
+            ("2.00.10", false),
+            ("", true),
+            ("1.00", true),
+            ("beta", true),
+        ] {
+            assert_eq!(
+                restarts_on_lan_power("H60A6", firmware),
+                restarts,
+                "{firmware}"
+            );
+        }
+        assert!(!restarts_on_lan_power("H60A1", "1.00.48"));
+        assert!(!restarts_on_lan_power("H60A1", ""));
+    }
 
     #[test]
     fn no_model_is_listed_twice() {
@@ -1082,6 +1193,17 @@ mod test {
             quirk.show_as_preset_buttons,
             fallback.show_as_preset_buttons
         );
+    }
+
+    #[test]
+    fn h61a2_segments_go_over_the_lan() {
+        let quirk = resolve_quirk("H61A2").expect("H61A2 quirk must be registered");
+        assert!(quirk.lan_api_capable);
+        assert_eq!(
+            quirk.local_segment_protocol,
+            Some(LocalSegmentProtocol::RgbicPtReal)
+        );
+        assert_eq!(quirk.default_segment_count, Some(15));
     }
 
     #[test]

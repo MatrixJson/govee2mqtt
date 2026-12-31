@@ -332,7 +332,7 @@ pub async fn mqtt_zone_light_command(
         device.pending_scene_restore(ZONE_SCENE_RESTORE_DELAY),
     )
     // Only a music style this device switches to over LAN can be restarted
-    .filter(|name| !name.starts_with("Music: ") || device.lan_music_style(name).is_some());
+    .filter(|name| !name.starts_with("Music: ") || device.direct_music_style(name).is_some());
     state
         .device_send_zone_light(&device, zone_spec, &plan)
         .await?;

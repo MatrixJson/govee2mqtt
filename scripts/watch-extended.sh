@@ -1,7 +1,7 @@
 #!/bin/sh
-# Opens an issue listing what is new in govee2mqtt-extended and in upstream
-# govee2mqtt since the last such issue, so that someone can decide what is worth
-# taking. Changes no code.
+# Opens an issue listing what is new in govee2mqtt-extended, in upstream
+# govee2mqtt and in other Govee projects since the last such issue, so that
+# someone can decide what is worth taking. Changes no code.
 #
 # Needs `gh`, with GH_REPO set and a token that may create issues.
 #   SINCE=<full commit>  list Extended's commits from this one instead
@@ -10,6 +10,10 @@ set -eu
 
 other=florianhorner/govee2mqtt-extended
 upstream=wez/govee2mqtt
+# Integrations for other systems, whose users find out how a model works. All
+# are under the MIT license.
+integrations="lasswellt/govee-homeassistant homebridge-plugins/homebridge-govee
+teh-hippo/ha-govee-led-ble"
 label=extended-watch
 # Where the comparisons made by hand stopped
 first=ffddf36b329bcbd7157a280bf0fea9b63f95795d
@@ -63,10 +67,13 @@ touched() {
 extended_items=$(touched "$other")
 upstream_items=$(touched "$upstream")
 
-if [ -z "$extended_commits$upstream_commits$extended_items$upstream_items" ]; then
-    echo "Nothing new in $other or $upstream"
-    exit 0
-fi
+# The features and fixes of an integration, newest first. Its other commits are
+# mostly upkeep.
+findings() {
+    gh api --paginate "repos/$1/commits?since=$from&per_page=100" \
+        --jq ".[] | select(.commit.message | test(\"^(feat|fix)\"; \"i\")) | $commit_line" |
+        awk 'NR <= 50 { print } END { if (NR > 50) print "... and " NR - 50 " more" }'
+}
 
 # A list stays inside a code block, so that nothing in it notifies a person or
 # links to an issue
@@ -83,7 +90,20 @@ section() {
     fi
 }
 
-title="New in govee2mqtt-extended and wez: $(date -u +%Y-%m-%d)"
+integration_sections=$(
+    for repo in $integrations; do
+        commits=$(findings "$repo")
+        [ -z "$commits" ] ||
+            section "[$repo](https://github.com/$repo): features and fixes" "$commits"
+    done
+)
+
+if [ -z "$extended_commits$upstream_commits$extended_items$upstream_items$integration_sections" ]; then
+    echo "Nothing new in any of the projects"
+    exit 0
+fi
+
+title="New in other Govee projects: $(date -u +%Y-%m-%d)"
 body=$(mktemp)
 {
     echo "What is new since $from."
@@ -96,6 +116,7 @@ body=$(mktemp)
     section "Extended: pull requests and issues" "$extended_items"
     section "[wez](https://github.com/$upstream): commits on main" "$upstream_commits"
     section "wez: pull requests and issues" "$upstream_items"
+    printf '%s\n' "$integration_sections"
     echo
     echo "<!-- extended-head: $head -->"
     echo "<!-- watched-until: $now -->"
@@ -107,7 +128,7 @@ if [ "${DRY_RUN:-}" = true ]; then
     cat "$body"
 else
     gh label create "$label" --color 1d76db \
-        --description "Weekly list of changes in govee2mqtt-extended and wez" --force
+        --description "Weekly list of changes in other Govee projects" --force
     gh issue create --title "$title" --label "$label" --body-file "$body"
 fi
 rm -f "$body"

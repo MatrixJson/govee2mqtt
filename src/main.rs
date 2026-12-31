@@ -10,10 +10,12 @@ use std::str::FromStr;
 mod ble;
 mod cache;
 mod commands;
+mod frame_switches;
 mod hass_mqtt;
 mod lamp_painting;
 mod lamp_parts;
 mod lan_api;
+mod light_bars;
 mod music;
 #[macro_use]
 mod platform_api;
@@ -49,6 +51,7 @@ pub enum SubCommand {
     ListHttp(commands::list_http::ListHttpCommand),
     List(commands::list::ListCommand),
     HttpControl(commands::http_control::HttpControlCommand),
+    Health(commands::health::HealthCommand),
     Serve(commands::serve::ServeCommand),
     Undoc(commands::undoc::UndocCommand),
 }
@@ -60,6 +63,7 @@ impl Args {
             SubCommand::LanDisco(cmd) => cmd.run(self).await,
             SubCommand::ListHttp(cmd) => cmd.run(self).await,
             SubCommand::HttpControl(cmd) => cmd.run(self).await,
+            SubCommand::Health(cmd) => cmd.run().await,
             SubCommand::List(cmd) => cmd.run(self).await,
             SubCommand::Serve(cmd) => cmd.run(self).await,
             SubCommand::Undoc(cmd) => cmd.run(self).await,

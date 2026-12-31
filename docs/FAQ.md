@@ -138,14 +138,19 @@ you use one.
 
 ### The panel and the ring of the H60A1
 
-The H60A1 gets two switches, **Main Panel (experimental)** and **Ring
-(experimental)**, once your Govee account is signed in: their commands only go
-through that. Govee's API key service has no control for the panel, and the 13
-segments are all slices of the ring.
+One owner found that the lamp has two modes, and that the Govee app says so
+itself (fleshinachair/govee2mqtt-revived#51):
 
-They start **disabled** as well. **Nobody has tried them yet:** the commands are
-the ones that work on the H1250 and H1270, which belong to the same family. The
-switches show what you last asked for, not what the lamp reports.
+* **A colour** lights the panel and the ring together, in the same colour.
+* **A white temperature** lights the white panel alone.
+
+So the white panel and the ring cannot be on together. To light both with
+something close to white, choose a warm white with the **colour** picker instead
+of the temperature slider. The 13 segments are all slices of the ring.
+
+Pre-releases 86 and 87 had two experimental switches for the panel and the ring.
+They did nothing on this lamp and are gone. If Home Assistant still lists them,
+you can delete them there.
 
 ### The Vibrant effect of the H16B0
 
@@ -202,8 +207,9 @@ to Govee's cloud. This needs the Govee account login (`GOVEE_EMAIL` and
 with the phone's Bluetooth on, the app talks to a nearby light directly and
 nothing is reported. A scene started through Govee's cloud API by something
 other than the bridge, such as a voice assistant or another integration, is not
-named either. It has been confirmed on the H2800 only. On a light that
-does not report its scene, or reports it differently, a scene set from the app
+named either. It has been confirmed on the H2800 only. The H6602 sync box is
+asked for its scene once a minute, so there the app may use Bluetooth. On a light
+that does not report its scene, or reports it differently, a scene set from the app
 stays unknown until the light is next changed through the bridge.
 
 These buttons are not in the original `wez/govee2mqtt`; see the
@@ -303,6 +309,22 @@ the blocked one, where the lamps went on working without talking to Govee. They
 do not know what the trigger was. If your lamps drop off a network that is
 blocked from the internet, try the same, and tell us whether it helps and which
 firmware you have. Other models may do the same.
+
+## A light turns on or off by itself. What did it?
+
+Look in the add-on's log at the time it happened:
+
+* `Command for <light>`: Home Assistant asked for it. Look for an automation, a
+  scene or an integration such as Adaptive Lighting.
+* `<light> was switched on, but not by this bridge`: something else did it, and the
+  bridge only heard about it. Think of the Govee app and its schedules, DreamView,
+  Alexa or Google, a remote, or the power coming back.
+
+The second line is there for lights only, and not when the change came within
+25 seconds of a command. **Report a problem** on the web page counts these as
+`not_by_this_bridge`.
+
+To be sure, stop the add-on for a while. If it still happens, it is not the bridge.
 
 ## Why are there so many updates?
 

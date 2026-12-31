@@ -1,9 +1,11 @@
 use crate::ble::{ZoneToggle, GRADIENT_TOGGLE_INSTANCE};
+use crate::frame_switches::{FrameSwitch, OSCILLATION_INSTANCE};
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::command_routes::{instantiate_route, AUTO_STOP_ROUTE, SWITCH_COMMAND_ROUTE};
 use crate::hass_mqtt::instance::{
     power_payload, publish_entity_config, show_unknown_enabled, EntityInstance,
 };
+use crate::light_bars::LightBar;
 use crate::platform_api::{DeviceCapability, DeviceCapabilityKind};
 use crate::service::device::Device as ServiceDevice;
 use crate::service::hass::{
@@ -139,28 +141,31 @@ impl CapabilitySwitch {
         Ok(Some(Self::new(device, state, &toggle).await?))
     }
 
-    /// Experimental switches for the panel and the ring of a lamp that Govee
-    /// lists neither for. They start disabled, and show what was last asked
-    /// for.
-    pub async fn untried_element_toggles(
+    /// A switch that Govee does not list, see `frame_switches`. None when it
+    /// does after all, as that adds the entity.
+    pub async fn unadvertised_frame_switch(
         device: &ServiceDevice,
         state: &StateHandle,
-    ) -> anyhow::Result<Vec<Self>> {
-        let mut switches = vec![];
-        for (instance, name) in [
-            ("mainLightToggle", "Main Panel (experimental)"),
-            ("backgroundLightToggle", "Ring (experimental)"),
-        ] {
-            if advertises_toggle(device, instance) {
-                continue;
-            }
-            let toggle = DeviceCapability::synthetic_toggle(instance);
-            let mut switch = Self::new(device, state, &toggle).await?;
-            switch.switch.base.name = Some(name.to_string());
-            switch.switch.enabled_by_default = Some(false);
-            switches.push(switch);
+        frame_switch: &FrameSwitch,
+    ) -> anyhow::Result<Option<Self>> {
+        if frame_switch.is_advertised || advertises_toggle(device, frame_switch.instance) {
+            return Ok(None);
         }
-        Ok(switches)
+        let toggle = DeviceCapability::synthetic_toggle(frame_switch.instance);
+        let mut switch = Self::new(device, state, &toggle).await?;
+        switch.switch.base.entity_category = Some("config".to_string());
+        switch.switch.base.icon = Some("mdi:led-on".to_string());
+        Ok(Some(switch))
+    }
+
+    /// The switch of one bar of a pair, which Govee does not list
+    pub async fn light_bar(
+        device: &ServiceDevice,
+        state: &StateHandle,
+        bar: LightBar,
+    ) -> anyhow::Result<Self> {
+        let toggle = DeviceCapability::synthetic_toggle(bar.instance());
+        Self::new(device, state, &toggle).await
     }
 
     pub async fn button_indicator(
@@ -286,9 +291,13 @@ fn cached_toggle_state(device: &ServiceDevice, instance: &str) -> Option<bool> {
     if let Some(zone) = ZoneToggle::from_instance(instance) {
         return device.zone_state.get(zone);
     }
+    if let Some(bar) = LightBar::of_switch(&device.sku, instance) {
+        return device.lit_bars.map(|bars| bars.get(bar));
+    }
     match instance {
         "mainLightToggle" => device.element_state.map(|e| e.main),
         "backgroundLightToggle" => device.element_state.map(|e| e.background),
+        OSCILLATION_INSTANCE => device.oscillation(),
         "fanToggle" => device.fan_state.map(|fan| fan.on),
         "reverseAirflowToggle" => device.fan_state.map(|fan| fan.reverse),
         "baseLightToggle" => device.floor_lamp_lights.map(|l| l.base),
@@ -510,39 +519,6 @@ mod test {
         send(&state, unknown, "ON").await?;
         assert_eq!(stored(&state, unknown).await, None);
         Ok(())
-    }
-
-    /// Nothing is sent to the lamp unless its owner enables one and uses it
-    #[tokio::test]
-    async fn untried_switches_start_disabled() {
-        let state: StateHandle = std::sync::Arc::new(crate::service::state::State::new());
-        let mut device = ServiceDevice::new("H60A1", DEVICE_ID);
-        let configs: Vec<_> = CapabilitySwitch::untried_element_toggles(&device, &state)
-            .await
-            .unwrap()
-            .iter()
-            .map(|switch| serde_json::to_value(&switch.switch).unwrap())
-            .collect();
-        assert_eq!(configs.len(), 2);
-        assert_eq!(configs[0]["name"], "Main Panel (experimental)");
-        assert_eq!(configs[1]["name"], "Ring (experimental)");
-        for config in &configs {
-            assert_eq!(config["enabled_by_default"], false);
-        }
-
-        // Should Govee come to list one, that takes its place
-        device.http_device_info = Some(crate::platform_api::HttpDeviceInfo {
-            sku: "H60A1".to_string(),
-            device: DEVICE_ID.to_string(),
-            device_name: "Ceiling".to_string(),
-            device_type: crate::platform_api::DeviceType::Light,
-            capabilities: vec![DeviceCapability::synthetic_toggle("mainLightToggle")],
-        });
-        let switches = CapabilitySwitch::untried_element_toggles(&device, &state)
-            .await
-            .unwrap();
-        assert_eq!(switches.len(), 1);
-        assert_eq!(switches[0].instance_name, "backgroundLightToggle");
     }
 
     fn power_switch_capability() -> DeviceCapability {

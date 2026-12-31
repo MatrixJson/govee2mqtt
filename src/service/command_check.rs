@@ -1,7 +1,8 @@
 //! Whether a light did what it was told. Govee's cloud answers "success" to
 //! commands that some lights ignore, so the last power and brightness command
-//! are compared with what the light reports afterwards. This only counts and
-//! logs: nothing is sent again.
+//! are compared with what the light reports afterwards. This only counts.
+//! `account_commands` decides what to do about a light that goes on missing
+//! what is sent through the Govee account.
 
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -10,7 +11,7 @@ use std::time::{Duration, Instant};
 
 /// Until then a report may still describe the light as it was before the
 /// command: the Platform API lags by several seconds (wez/govee2mqtt#695)
-const SETTLED_AFTER: Duration = Duration::from_secs(25);
+pub const SETTLED_AFTER: Duration = Duration::from_secs(25);
 
 /// By then something else has probably changed the light. It is longer than the
 /// 15 minutes between two status polls.
@@ -106,6 +107,9 @@ pub struct CommandChecks {
     power: Option<Sent>,
     brightness: Option<Sent>,
     tallies: BTreeMap<&'static str, Tally>,
+    /// How many commands through the Govee account were not followed since the
+    /// last one that was
+    account_misses_in_a_row: u32,
 }
 
 impl CommandChecks {
@@ -168,6 +172,13 @@ impl CommandChecks {
                 .tallies
                 .entry(sent.setting.tally_name(sent.route))
                 .or_default();
+            if sent.route == Route::Iot {
+                self.account_misses_in_a_row = if followed {
+                    0
+                } else {
+                    self.account_misses_in_a_row.saturating_add(1)
+                };
+            }
             if followed {
                 tally.followed = tally.followed.saturating_add(1);
             } else {
@@ -180,6 +191,45 @@ impl CommandChecks {
             }
         }
         result
+    }
+
+    /// The light went on saying otherwise after a power command over the LAN,
+    /// for as long as it was asked. Counts that now, as the same command goes
+    /// out another way next and takes its place.
+    pub fn lan_power_was_ignored(&mut self) {
+        let Some(sent) = self.power.take_if(|sent| sent.route == Route::Lan) else {
+            return;
+        };
+        let tally = self
+            .tallies
+            .entry(sent.setting.tally_name(sent.route))
+            .or_default();
+        tally.not_followed = tally.not_followed.saturating_add(1);
+    }
+
+    pub fn account_misses_in_a_row(&self) -> u32 {
+        self.account_misses_in_a_row
+    }
+
+    /// Of all commands that went through the Govee account
+    pub fn account_tally(&self) -> Tally {
+        let mut total = Tally::default();
+        for setting in [Setting::Power(true), Setting::Brightness(100)] {
+            if let Some(tally) = self.tallies.get(setting.tally_name(Route::Iot)) {
+                total.followed = total.followed.saturating_add(tally.followed);
+                total.not_followed = total.not_followed.saturating_add(tally.not_followed);
+            }
+        }
+        total
+    }
+
+    /// Whether a command that went through the Govee account has not been
+    /// compared with a report yet
+    pub fn awaits_account_report(&self) -> bool {
+        [self.power, self.brightness]
+            .iter()
+            .flatten()
+            .any(|sent| sent.route == Route::Iot)
     }
 
     /// By setting and route, for the problem report
@@ -230,6 +280,34 @@ mod test {
             .reported(Some(true), Some(81), start + secs(60))
             .is_empty());
         assert_eq!(tally(&checks, "brightness_platform"), (0, 1));
+    }
+
+    #[test]
+    fn misses_in_a_row_are_counted_for_the_account_only() {
+        let start = Instant::now();
+        let later = start + secs(30);
+        let mut checks = CommandChecks::default();
+        for expected in [1, 2] {
+            checks.sent(Route::Iot, Setting::Power(false), start);
+            assert!(checks.awaits_account_report());
+            checks.reported(Some(true), None, later);
+            assert!(!checks.awaits_account_report());
+            assert_eq!(checks.account_misses_in_a_row(), expected);
+        }
+        // Another way to the light says nothing about this one
+        checks.sent(Route::Platform, Setting::Power(false), start);
+        assert!(!checks.awaits_account_report());
+        checks.reported(Some(false), None, later);
+        assert_eq!(checks.account_misses_in_a_row(), 2);
+
+        checks.sent(Route::Iot, Setting::Brightness(50), start);
+        checks.reported(Some(true), Some(50), later);
+        assert_eq!(checks.account_misses_in_a_row(), 0);
+        let expected = Tally {
+            followed: 1,
+            not_followed: 2,
+        };
+        assert_eq!(checks.account_tally(), expected);
     }
 
     #[test]

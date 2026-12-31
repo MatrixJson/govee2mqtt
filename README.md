@@ -146,7 +146,7 @@ To go back, stop this add-on and start the old one.
 |Light Transitions|LAN|Set `transition` (seconds) on `light.turn_on` together with a brightness. Fades of 2 seconds or more are made of stepped brightness commands; shorter ones apply at once. Any newer command ends a fade|
 |Energy Monitoring|IoT|Power, energy, voltage, current and power factor sensors for the H5086 smart plug|
 |Segment Color|API Key|Find the `Segment 00X` light entities associated with your main light device in Home Assistant (on an H2800 reached over LAN they start disabled on new installations, in favour of its zone lights)|
-|Local Segment Color|LAN|H6061, H6066 and H2800 segments work without an API key|
+|Local Segment Color|LAN|H6061, H6066, H2800 and H61A2 segments work without an API key|
 |Device Events|API Key|Ice maker full, water empty, presence and similar, as event entities|
 |HDMI Input|API Key|A sync box that lists its HDMI inputs (the H6604) gets an `HDMI Input` select that chooses and shows the input. Not yet tried on a real box|
 
@@ -162,7 +162,8 @@ To go back, stop this add-on and start the old one.
 
 * [Installing the HASS Add-On](docs/ADDON.md) - for HAOS and Supervised HASS users
 * [Running it in Docker](docs/DOCKER.md)
-* [Configuration](docs/CONFIG.md)
+* [Configuration](docs/CONFIG.md), and
+  [which setting fixes which problem](docs/CONFIG.md#which-setting-do-i-need)
 * [MQTT topics](docs/MQTT_TOPICS.md)
 
 ## Have a question?
@@ -209,6 +210,8 @@ Contributions to this fork:
   ([#6](https://github.com/fleshinachair/govee2mqtt-revived/pull/6)), and
   music palettes for the H7025, H61E5 and H8057
   ([#8](https://github.com/fleshinachair/govee2mqtt-revived/pull/8))
+* [Brian Egge](https://github.com/brianegge): the H6602's scenes
+  ([#85](https://github.com/fleshinachair/govee2mqtt-revived/pull/85))
 
 Fixes adapted from other forks of wez/govee2mqtt:
 
@@ -218,6 +221,19 @@ Fixes adapted from other forks of wez/govee2mqtt:
 * [Brad](https://github.com/bsaverino): snapshots sharing a scene's name
 * [BrianCompau](https://github.com/BrianCompau): H6004, H6008, H6009 and H612B
 * [kk-sonata](https://github.com/kk-sonata): slow LAN commands
+
+Found out in other Govee integrations, and written anew here:
+
+* [lasswellt/govee-homeassistant](https://github.com/lasswellt/govee-homeassistant)
+  and the owners who tested there: H7107 oscillation, single bulbs of the H7026 and
+  H7038, music styles of the H6022 and H612F, the segments of the H7076, and the
+  firmware fault of the H60A6
+* [Kosztyk/govee_native](https://github.com/Kosztyk/govee_native): the display light
+  of the H7124
+* [Galorhallen/govee-local-api](https://github.com/Galorhallen/govee-local-api/issues/456)
+  and AmbushReality19, who asked there: the left and right bar of the H6046
+* [homebridge-govee](https://github.com/bwp91/homebridge-govee/): H7105 oscillation,
+  and how to tell that a light missed a command
 
 Authors of open upstream pull requests applied here:
 
@@ -269,6 +285,8 @@ Authors of open upstream pull requests applied here:
 
 Others whose work arrived through `govee2mqtt-extended`:
 
+* [cchip201](https://github.com/cchip201): finding an MQTT broker that starts late,
+  H605C video mode and H7180 rice cooker sensors
 * [Paulo Silveira](https://github.com/peas): IoT work mode and LAN music
   palettes
 * [jasonjrowe](https://github.com/jasonjrowe): lights without color modes

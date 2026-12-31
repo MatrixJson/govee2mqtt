@@ -37,7 +37,113 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: eighty-seventh pre-release
+## Status: ninety-sixth pre-release
+
+On 2026-12-31, from Cweatherington's log (fleshinachair/govee2mqtt-revived#87) and
+jknysz's reports (#57, #93, #94): `State::switch_over_lan` goes on to the cloud when a
+lamp still says it is on after three times "off" over the LAN, and the web page shows
+what is on, what is missing and which white a light has. Neither was tried on a real
+light or phone. Open: whether the H70A1 follows the cloud. If it does, remember that
+such a lamp ignores the LAN, so that "off" does not take 5 seconds. Also open: the
+`Music:` effects of the H6076 over the LAN (#91). Its style numbers are known now, but
+the lamp drops off Wi-Fi when the Govee app sets music that way.
+
+---
+
+## Earlier status: ninety-fifth pre-release
+
+On 2026-12-30, from jknysz's reports (fleshinachair/govee2mqtt-revived#57, #91, #92
+and #93) and two pull requests by brianegge (#89, #90): a list instead of the table on
+phones and tablets, sliders that ignore a touch that turns into scrolling, Missing on
+the web page by the rule of the Status sensor, H6076 scenes over the LAN first, bar
+switches for the H6046 (`light_bars.rs`) and LAN segments for the H61A2. The page was
+tried in a headless Chrome with emulated touch, not on a phone. Open: the `Music:`
+effects of the H6076 over the LAN, for which its style numbers are needed
+(docs/MUSIC_MODE.md, "Mapping a new SKU").
+
+---
+
+## Earlier status: ninety-fourth pre-release
+
+On 2026-12-29, after two reports of lights that come on or stay on by themselves
+(fleshinachair/govee2mqtt-revived#87 and fleshinachair/govee2mqtt-revived#88): every
+path that sends something was compared with wez's version, and nothing was found that
+switches a light on unasked. A test now guards that for every model
+(`a_device_that_is_only_watched_gets_nothing_but_questions`). `outside_changes.rs`
+logs and counts lights that something else switched. A fade ends when the light is
+switched off some other way. The cause of both reports is still unknown.
+
+---
+
+## Earlier status: ninety-third pre-release
+
+On 2026-12-29: a late "off" of the Platform API no longer ends a scene that the
+bridge has just started (`Device::keep_scene_through_late_off`), found by brianegge
+(fleshinachair/govee2mqtt-revived#85). They also confirmed the H6602's scene, power
+and brightness of the release before.
+
+---
+
+## Earlier status: ninety-second pre-release
+
+On 2026-12-28: the H6602's scene (fleshinachair/govee2mqtt-revived#85, by brianegge),
+and three fixes. `Device::regular_poll_updated` keeps the Platform API poll of a
+device that is asked every minute: add any further such model there. `SceneCaps`
+offers the scenes of one of Govee's lists while the other fails. A Platform API
+state without the power is merged (`leaves_out_known_power`). The last two cases come
+from govee2mqtt-extended; its commits are read up to `219fda0`.
+
+---
+
+## Earlier status: ninety-first pre-release
+
+On 2026-12-27: `GOVEE_REPEAT_MISSED_COMMANDS`, off by default
+(`service/account_commands.rs`). `LampCommand` in `service/lamp_command.rs` is now
+the one type for whole-lamp commands. `docs/CONFIG.md` starts with a table of
+problems and settings.
+
+Before it could become the default: reports (`account_answers`) that show which
+models answer by transaction. "On" is not repeated on purpose, although
+homebridge-plugins/homebridge-govee#1370 has a lost "on" too.
+
+---
+
+## Earlier status: ninetieth pre-release
+
+On 2026-12-27: four fixes that hold for more than one model, from comparing with
+other Govee integrations. `service/mqtt_connect.rs` gives each connection attempt a
+client of its own (from govee2mqtt-extended). `LampCommand` repeats any
+whole-lamp LAN command once the status disagrees. `quirks::restarts_on_lan_power`
+keeps power commands off the LAN for an H60A6 with the faulty firmware
+(wez/govee2mqtt#747). `Device::expected_wide_segments_from` sends segment 17 and up
+of any light with 17 to 32 listed segments as the app's own frame (wez/govee2mqtt#473
+and #701). The weekly issue now lists the other projects' fixes too.
+
+---
+
+## Earlier status: eighty-ninth pre-release
+
+On 2026-12-27: five models from what other Govee integrations found out
+(lasswellt/govee-homeassistant, Kosztyk/govee_native, homebridge-govee).
+`frame_switches.rs` holds switches that a device takes only as a frame through the
+account (H7105/H7107 oscillation, wez/govee2mqtt#709; H7124 display). The H7026
+reaches bulbs 17 to 30 with a 32-bit mask (wez/govee2mqtt#733), the H6022 and H612F
+take music styles as a frame (wez/govee2mqtt#442), and the H7076 has 4 segments.
+Held back: separate outlets on the H5160 and H5161, as nobody has confirmed which
+switch is which socket.
+
+---
+
+## Earlier status: eighty-eighth pre-release
+
+On 2026-12-27: a health check for the standalone image
+(fleshinachair/govee2mqtt-revived#84): `govee health` asks `/api/health`
+(`service/health.rs`). The H60A1 switches of the eighty-sixth are out again: they
+did nothing on the owner's lamp (fleshinachair/govee2mqtt-revived#51).
+
+---
+
+## Earlier status: eighty-seventh pre-release
 
 On 2026-12-24: `service/toggle_requests.rs`, one rule for every switch but the main
 power: what was asked for is shown until the device confirms it, or for 25 s if it
@@ -961,8 +1067,9 @@ block rules for the program, so it says nothing about the lights.
 - #739 invalidates the account login when the shortcut call returns 401. If
   Govee rejects only that endpoint for an account, this causes repeated logins.
   Watch tester logs, especially on 2FA accounts.
-- #722 treats only a 400 as "no scenes". Other errors still fail the whole
-  list, deliberately, so that a partial list is never cached on a device.
+- #722 treats only a 400 as "no scenes". After any other error the scenes of the
+  other list are offered. Such a partial list is asked for again, and never
+  replaces a whole one.
 - #723: replacing a dead IoT client destroys the old mosquitto client. That has
   not run on Linux or against AWS. Its TLS test, which asserts how
   libmosquitto behaves, passes on Windows and Linux.

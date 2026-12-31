@@ -1,3 +1,4 @@
+pub mod account_commands;
 pub mod account_login;
 pub mod command_check;
 pub mod coordinator;
@@ -5,10 +6,16 @@ pub mod device;
 pub mod diagnostics;
 pub mod feast;
 pub mod hass;
+pub mod health;
 pub mod http;
 pub mod iot;
 pub mod iot_drops;
+pub mod lamp_command;
+pub mod mqtt_connect;
+#[cfg(test)]
+pub mod mqtt_test_broker;
 pub mod one_click;
+pub mod outside_changes;
 pub mod platform_mqtt;
 pub mod poll_backoff;
 pub mod quirks;
