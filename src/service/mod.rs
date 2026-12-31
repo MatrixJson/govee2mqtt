@@ -14,6 +14,7 @@ pub mod lamp_command;
 pub mod mqtt_connect;
 #[cfg(test)]
 pub mod mqtt_test_broker;
+pub mod off_watch;
 pub mod one_click;
 pub mod outside_changes;
 pub mod platform_mqtt;

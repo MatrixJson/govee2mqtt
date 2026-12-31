@@ -324,6 +324,11 @@ The second line is there for lights only, and not when the change came within
 25 seconds of a command. **Report a problem** on the web page counts these as
 `not_by_this_bridge`.
 
+* `<light> came back on after saying for 2.0 s that it was off`: a light with LAN
+  control went off and came on again within seconds. The line says how long that was
+  after the last "off", as the bridge sends "off" again to a light that still says it is
+  on. Please report it. Counted as `came_back_on`.
+
 To be sure, stop the add-on for a while. If it still happens, it is not the bridge.
 
 ## Why are there so many updates?

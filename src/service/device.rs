@@ -19,6 +19,7 @@ use crate::platform_api::{
 };
 use crate::service::account_commands::{AccountCommands, Remedy, API_KEY_FOR};
 use crate::service::command_check::{CommandChecks, Route, Setting};
+use crate::service::off_watch::{OffWatch, Seen};
 use crate::service::outside_changes::OutsideChanges;
 use crate::service::quirks::{
     known_segment_count, known_wide_segments_from, resolve_quirk, LocalSegmentProtocol, Quirk,
@@ -399,7 +400,9 @@ pub struct Device {
     pub command_checks: CommandChecks,
     /// Whether something else than the bridge switched this light
     pub outside_changes: OutsideChanges,
-    /// The same for what is sent through the Govee account, and what is done
+    /// What it says after "off" over the LAN
+    pub off_watch: OffWatch,
+    /// The same as `command_checks` for what is sent through the Govee account, and what is done
     /// about it
     pub account_commands: AccountCommands,
     /// What its extra switches were last told
@@ -1830,7 +1833,13 @@ impl Device {
     /// light reports next. Groups report nothing, and the brightness of any
     /// other device is not always its own.
     pub fn note_command(&mut self, route: Route, setting: Setting) {
-        self.outside_changes.commanded(Utc::now());
+        let now = Utc::now();
+        self.outside_changes.commanded(now);
+        if setting == Setting::Power(false) {
+            self.off_watch.sent(now);
+        } else {
+            self.off_watch.stop();
+        }
         if self.device_type() == DeviceType::Light {
             self.command_checks.sent(route, setting, Instant::now());
         }
@@ -1851,6 +1860,9 @@ impl Device {
         if self.device_type() != DeviceType::Light {
             return;
         }
+        if route == Route::Lan {
+            self.watch_after_off(on);
+        }
         let Some(before) = self.device_state().filter(|state| state.on_known) else {
             return;
         };
@@ -1860,6 +1872,35 @@ impl Device {
                 "{self} was switched {}, but not by this bridge (reported over {route})",
                 if on { "on" } else { "off" }
             );
+        }
+    }
+
+    /// Says in the log when a lamp went off that needed more than one "off", and
+    /// when one came back on soon after
+    fn watch_after_off(&mut self, on: bool) {
+        let seconds = |time: chrono::TimeDelta| time.num_milliseconds() as f64 / 1000.;
+        match self.off_watch.reported(on, Utc::now()) {
+            Some(Seen::WentOff {
+                sends,
+                after_first,
+                after_last,
+            }) if sends > 1 => log::info!(
+                "{self} says it is off, {:.1} s after the first \"off\" and {:.1} s after \
+                 the last of {sends}",
+                seconds(after_first),
+                seconds(after_last)
+            ),
+            Some(Seen::CameBackOn {
+                sends,
+                was_off_for,
+                after_last,
+            }) => log::warn!(
+                "{self} came back on after saying for {:.1} s that it was off. That is {:.1} s \
+                 after the last \"off\", of {sends} in all",
+                seconds(was_off_for),
+                seconds(after_last)
+            ),
+            Some(Seen::WentOff { .. }) | None => {}
         }
     }
 

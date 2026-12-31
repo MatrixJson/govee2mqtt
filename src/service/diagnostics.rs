@@ -98,6 +98,8 @@ pub struct DeviceReport {
     pub account_answers: Answers,
     /// How often something else than the bridge switched a light
     pub not_by_this_bridge: Counts,
+    /// How often a lamp came back on within seconds of "off" over the LAN
+    pub came_back_on: u32,
     pub capabilities: Vec<JsonValue>,
     pub readings: Vec<JsonValue>,
 }
@@ -281,6 +283,7 @@ fn describe(device: &Device) -> DeviceReport {
         commands: device.command_checks.tallies().clone(),
         account_answers: device.account_commands.answers(),
         not_by_this_bridge: device.outside_changes.counts(),
+        came_back_on: device.off_watch.came_back_on(),
         capabilities,
         readings,
     }
@@ -420,7 +423,8 @@ mod test {
         assert!(report.contains(expected), "{report}");
         let expected = r#""account_answers":{"answered":0,"other_report":0,"silent":0}"#;
         assert!(report.contains(expected), "{report}");
-        let expected = r#""not_by_this_bridge":{"switched_on":0,"switched_off":0}"#;
+        let expected =
+            r#""not_by_this_bridge":{"switched_on":0,"switched_off":0},"came_back_on":0"#;
         assert!(report.contains(expected), "{report}");
     }
 
