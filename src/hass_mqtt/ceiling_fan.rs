@@ -173,7 +173,8 @@ impl CeilingFan {
     }
 }
 
-fn is_on(device: &ServiceDevice) -> Option<bool> {
+/// Whether the fan runs, by its last command or report. `None`: not known.
+pub fn is_on(device: &ServiceDevice) -> Option<bool> {
     device
         .requested_toggle(FAN_TOGGLE_INSTANCE)
         .or_else(|| device.fan_state.map(|fan| fan.on))
@@ -228,8 +229,8 @@ impl EntityInstance for CeilingFan {
     }
 }
 
-/// Sets a speed by its number, where 0 is off. A new speed does not start a fan
-/// that stands still, but Home Assistant expects it to.
+/// Sets a speed by its number, where 0 is off. Any other starts a fan that
+/// stands still, as Home Assistant expects.
 pub async fn set_speed(
     state: &StateHandle,
     device: &ServiceDevice,
@@ -245,12 +246,7 @@ pub async fn set_speed(
         .zip(u8::try_from(speed).ok())
         .and_then(|(info, speed)| info.fan_speed_name(speed))
         .with_context(|| format!("{device} has no fan speed {speed}"))?;
-    state.device_set_fan_speed(device, &name).await?;
-
-    if is_on(device) != Some(true) {
-        set_platform_toggle(state, device, FAN_TOGGLE_INSTANCE, true).await?;
-    }
-    Ok(())
+    state.device_set_fan_speed(device, &name).await
 }
 
 #[cfg(test)]
@@ -258,6 +254,7 @@ mod test {
     use super::*;
     use crate::ble::NotifyFanState;
     use crate::hass_mqtt::fan::mqtt_fan_set_percentage;
+    use crate::hass_mqtt::select::mqtt_set_fan_speed;
     use crate::platform_api::from_json;
     use crate::service::hass::{apply_light_command, apply_switch_command, IdParameter};
     use crate::service::state::State as ServiceState;
@@ -498,6 +495,44 @@ mod test {
 
         device.set_fan_state(report(true, 1, false));
         assert_eq!(requests_for_speed(device, 3).await, speed_then_on[..1]);
+    }
+
+    /// Without a Govee account nothing else would tell that the fan runs
+    #[tokio::test]
+    async fn the_select_and_an_effect_start_the_fan_as_well() {
+        let speed_then_on = [
+            (FAN_SPEED_INSTANCE.to_string(), json!(3)),
+            (FAN_TOGGLE_INSTANCE.to_string(), json!(1)),
+        ];
+        let mut stopped = h1310();
+        stopped.assume_ceiling_fan_toggle(FAN_TOGGLE_INSTANCE, false);
+
+        let sent = requests_while(stopped.clone(), async |state| {
+            let id = DEVICE_ID.to_string();
+            let speed = "Speed 3".to_string();
+            mqtt_set_fan_speed(
+                Payload(speed),
+                Params(IdParameter { id }),
+                State(state.clone()),
+            )
+            .await
+            .unwrap();
+            let device = state.device_by_id(DEVICE_ID).await.unwrap();
+            assert_eq!(is_on(&device), Some(true));
+        })
+        .await;
+        assert_eq!(sent, speed_then_on);
+
+        let sent = requests_while(stopped, async |state| {
+            let payload = r#"{"state": "ON", "effect": "Speed 3"}"#;
+            apply_light_command(payload, DEVICE_ID, &state)
+                .await
+                .unwrap();
+            let device = state.device_by_id(DEVICE_ID).await.unwrap();
+            assert_eq!(is_on(&device), Some(true));
+        })
+        .await;
+        assert_eq!(sent, speed_then_on);
     }
 
     #[tokio::test]

@@ -9,7 +9,7 @@ use crate::light_bars::LightBar;
 use crate::music::{DirectStyle, StyleRoute, StyleShape};
 use crate::platform_api::{
     rate_limit_of, DeviceCapability, DeviceParameters, DeviceType, GoveeApiClient, HttpDeviceInfo,
-    MusicModeSettings, FAN_SPEED_INSTANCE,
+    MusicModeSettings, FAN_SPEED_INSTANCE, FAN_TOGGLE_INSTANCE,
 };
 use crate::scene_speed::SceneSpeed;
 use crate::service::account_commands::{Due, ANSWER_DUE};
@@ -1348,7 +1348,9 @@ impl State {
         anyhow::bail!("Unable to control light power state for {device}");
     }
 
-    /// Sets the speed of a ceiling fan by the name Govee gives it
+    /// Sets the speed of a ceiling fan by the name Govee gives it, and starts
+    /// the fan if it is not known to run. An H1310 starts by itself, but only
+    /// its reports say so, and those need a Govee account.
     pub async fn device_set_fan_speed(
         self: &Arc<Self>,
         device: &Device,
@@ -1380,7 +1382,14 @@ impl State {
                 Device::is_fan_speed_request_overruled,
             );
         }
-        self.notify_of_state_change(&device.id).await
+        self.notify_of_state_change(&device.id).await?;
+
+        let can_start = info.capability_by_instance(FAN_TOGGLE_INSTANCE).is_some();
+        if can_start && crate::hass_mqtt::ceiling_fan::is_on(device) != Some(true) {
+            crate::service::hass::set_platform_toggle(self, device, FAN_TOGGLE_INSTANCE, true)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Choose the HDMI input of a sync box, by the name Govee gives it
