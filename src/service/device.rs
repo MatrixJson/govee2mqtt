@@ -28,7 +28,7 @@ use crate::service::quirks::{
 use crate::service::segment_batch::{SegmentRequest, SegmentSetting};
 use crate::service::segment_resend::{MissedSegments, SentSegments};
 use crate::service::state::SceneCatalogCache;
-use crate::service::toggle_requests::ToggleRequests;
+use crate::service::toggle_requests::{Request, ToggleRequests};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -467,8 +467,8 @@ pub struct Device {
     oscillation: Option<(NotifyOscillation, Instant)>,
     /// The fan of an H1310/H1370, as it last reported it over AWS IoT
     pub fan_state: Option<NotifyFanState>,
-    /// A fan speed sent since the last report
-    pub commanded_fan_speed: Option<u8>,
+    /// The speed a ceiling fan was last told, until it confirms it
+    fan_speed_request: Option<Request<u8>>,
     last_ceiling_fan_poll: Option<DateTime<Utc>>,
 
     /// PM2.5 in ug/m3, as an H7129 last reported it over AWS IoT
@@ -961,11 +961,26 @@ impl Device {
         self.note_toggle_report("fanToggle", report.on);
         self.note_toggle_report("reverseAirflowToggle", report.reverse);
         self.fan_state.replace(report);
-        self.commanded_fan_speed = None;
+        self.fan_speed_request = self
+            .fan_speed_request
+            .and_then(|request| request.after_report(report.speed, Instant::now()));
+    }
+
+    /// Notes the speed that a ceiling fan was just told. That is shown until
+    /// the fan confirms it, as a switch is, see `ToggleRequests`.
+    pub fn note_fan_speed_request(&mut self, speed: u8) {
+        self.fan_speed_request = Some(Request::new(speed, Instant::now()));
+    }
+
+    /// Whether the fan kept reporting another speed than it was last told
+    pub fn is_fan_speed_request_overruled(&self) -> bool {
+        self.fan_speed_request
+            .is_some_and(|request| request.is_overruled(Instant::now()))
     }
 
     pub fn fan_speed(&self) -> Option<u8> {
-        self.commanded_fan_speed
+        self.fan_speed_request
+            .and_then(|request| request.shown(Instant::now()))
             .or_else(|| self.fan_state.map(|fan| fan.speed))
     }
 
@@ -4196,6 +4211,26 @@ mod test {
         assert!(device.fan_state.unwrap().on);
         assert!(device.element_state.unwrap().background);
         assert!(!device.element_state.unwrap().main);
+    }
+
+    #[test]
+    fn a_late_report_does_not_undo_a_fan_speed() {
+        let report = |speed| NotifyFanState {
+            on: true,
+            speed,
+            reverse: false,
+        };
+        let mut device = Device::new("H1310", "AA:BB:CC:DD:EE:FF:00:12");
+        device.set_fan_state(report(3));
+
+        device.note_fan_speed_request(1);
+        device.set_fan_state(report(3));
+        assert_eq!(device.fan_speed(), Some(1));
+
+        // Once confirmed, the remote control shows at once
+        device.set_fan_state(report(1));
+        device.set_fan_state(report(5));
+        assert_eq!(device.fan_speed(), Some(5));
     }
 
     #[test]

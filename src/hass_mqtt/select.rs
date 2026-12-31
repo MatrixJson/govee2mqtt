@@ -5,9 +5,7 @@ use crate::hass_mqtt::command_routes::{
 };
 use crate::hass_mqtt::instance::{publish_entity_config, EntityInstance};
 use crate::hass_mqtt::work_mode::{current_mode_name, ParsedWorkMode};
-use crate::platform_api::{
-    DeviceParameters, HttpDeviceInfo, FAN_SPEED_INSTANCE, HDMI_SOURCE_INSTANCE,
-};
+use crate::platform_api::{HttpDeviceInfo, FAN_SPEED_INSTANCE, HDMI_SOURCE_INSTANCE};
 use crate::service::device::Device as ServiceDevice;
 use crate::service::hass::{availability_topic, topic_safe_id, HassClient, IdParameter};
 use crate::service::state::StateHandle;
@@ -298,7 +296,7 @@ pub struct FanSpeedSelect {
 impl FanSpeedSelect {
     /// `None` if Govee lists no speeds for the fan
     pub fn new(device: &ServiceDevice, info: &HttpDeviceInfo, state: &StateHandle) -> Option<Self> {
-        let options = fan_speed_names(info);
+        let options = info.fan_speed_names();
         if options.is_empty() {
             return None;
         }
@@ -327,25 +325,6 @@ impl FanSpeedSelect {
     }
 }
 
-fn fan_speed_names(info: &HttpDeviceInfo) -> Vec<String> {
-    match info
-        .capability_by_instance(FAN_SPEED_INSTANCE)
-        .and_then(|cap| cap.parameters.as_ref())
-    {
-        Some(DeviceParameters::Enum { options }) => {
-            options.iter().map(|o| o.name.clone()).collect()
-        }
-        _ => vec![],
-    }
-}
-
-fn fan_speed_name(info: &HttpDeviceInfo, speed: u8) -> Option<String> {
-    let cap = info.capability_by_instance(FAN_SPEED_INSTANCE)?;
-    fan_speed_names(info)
-        .into_iter()
-        .find(|name| cap.enum_parameter_by_name(name) == Some(speed.into()))
-}
-
 #[async_trait::async_trait]
 impl EntityInstance for FanSpeedSelect {
     async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
@@ -370,7 +349,7 @@ impl EntityInstance for FanSpeedSelect {
             .http_device_info
             .as_ref()
             .zip(device.fan_speed())
-            .and_then(|(info, speed)| fan_speed_name(info, speed));
+            .and_then(|(info, speed)| info.fan_speed_name(speed));
         if let Some(name) = name {
             self.select.show(client, Some(&name)).await?;
         }
@@ -898,8 +877,8 @@ mod fan_speed_test {
     fn h1310_speeds_are_named_as_govee_names_them() {
         let info: HttpDeviceInfo =
             from_json(include_str!("../../test-data/h1310_platform_metadata.json")).unwrap();
-        assert_eq!(fan_speed_names(&info).len(), 6);
-        assert_eq!(fan_speed_name(&info, 3).as_deref(), Some("Speed 3"));
-        assert_eq!(fan_speed_name(&info, 0), None);
+        assert_eq!(info.fan_speed_names().len(), 6);
+        assert_eq!(info.fan_speed_name(3).as_deref(), Some("Speed 3"));
+        assert_eq!(info.fan_speed_name(0), None);
     }
 }

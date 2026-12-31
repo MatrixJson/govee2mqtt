@@ -1,6 +1,7 @@
 pub mod base;
 pub mod binary_sensor;
 pub mod button;
+pub mod ceiling_fan;
 pub mod climate;
 pub mod command_routes;
 pub mod cover;
