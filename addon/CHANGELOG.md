@@ -1,5 +1,12 @@
 # Changelog
 
+## Ninety-ninth pre-release
+
+- The speeds of the ceiling fans H1310 and H1370 are no longer among the light's effects. Use the fan entity or the Fan Speed select. Automations that pick a speed as an effect keep working
+- The Fan Speed select starts a fan that is stopped, as the fan entity does
+
+Details: https://github.com/fleshinachair/govee2mqtt-revived/blob/main/RELEASE_NOTES.md
+
 ## Ninety-eighth pre-release
 
 - The ceiling fans H1310 and H1370 get a fan entity with on/off, speed and direction. The light, the switches and the Fan Speed select stay

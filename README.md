@@ -214,7 +214,8 @@ Contributions to this fork:
   ([#85](https://github.com/fleshinachair/govee2mqtt-revived/pull/85))
 * [Jason Willett](https://github.com/MatrixJson): fan entities for the H1310 and
   H1370 ceiling fans
-  ([#95](https://github.com/fleshinachair/govee2mqtt-revived/pull/95))
+  ([#95](https://github.com/fleshinachair/govee2mqtt-revived/pull/95),
+  [#96](https://github.com/fleshinachair/govee2mqtt-revived/pull/96))
 
 Fixes adapted from other forks of wez/govee2mqtt:
 

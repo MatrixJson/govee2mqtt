@@ -66,6 +66,12 @@ New in the fourth pre-release:
 | Any device | Open the web page, choose **Report a problem** | Whether the report loads, shows nothing private, and the GitHub page opens filled in |
 | Tap-to-Run shortcuts | Run one | Whether it still works |
 
+New in the ninety-ninth pre-release:
+
+| You have | Try | Tell us |
+|---|---|---|
+| An H1310 or H1370 ceiling fan | With the fan stopped, pick a speed in the Fan Speed select | Whether it starts, and whether Home Assistant shows the fan as on |
+
 New in the ninety-eighth pre-release:
 
 | You have | Try | Tell us |

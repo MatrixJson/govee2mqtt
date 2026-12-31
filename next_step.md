@@ -37,13 +37,25 @@ After 1.0, fixes are still released as soon as they are ready.
 
 ---
 
-## Status: ninety-eighth pre-release
+## Status: ninety-ninth pre-release
+
+On 2026-12-31, fleshinachair/govee2mqtt-revived#96 by MatrixJson: the speeds of the
+H1310 and H1370 leave the effect list of their light; one that is sent as an effect
+still sets the speed. Changed on top: `State::device_set_fan_speed` sends "on" to a fan
+not known to run, so the select and an effect do what the fan entity did. Their H1310
+starts on a speed alone, but only its reports say so, and those need an account. The
+web page has no control for the fan or its speed now.
+
+---
+
+## Earlier status: ninety-eighth pre-release
 
 On 2026-12-31, fleshinachair/govee2mqtt-revived#95 by MatrixJson: a `fan` entity for the
 H1310 and H1370 (`hass_mqtt/ceiling_fan.rs`), tried by them on one H1310. Changed on
 top: it is named "Fan", because the light has the bare device name and Home Assistant's
 voice control refuses a name that two entities share (read in its code, not tried).
-Open: whether a stopped fan keeps a speed that it is sent just before "on".
+A stopped fan does start at the speed picked: tried by them on 2026-12-31, on their
+own build.
 
 ---
 

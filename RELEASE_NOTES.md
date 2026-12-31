@@ -1,4 +1,4 @@
-# Govee to MQTT (Revived): ninety-eighth pre-release
+# Govee to MQTT (Revived): ninety-ninth pre-release
 
 Based on [wez/govee2mqtt](https://github.com/wez/govee2mqtt) `2026.03.25-ab9deb66`.
 
@@ -20,7 +20,8 @@ brought it back; a lamp added while the bridge was running gained its name
 and effects without a restart; an H6602 sync box shows the scene picked in the
 Govee app and the right brightness, and stays off once switched off; an H6076 whose
 power was cut went to Missing in Home Assistant after 15 minutes, and back to
-Available with the power; and the two bars of an H6046 switch one by one.
+Available with the power; the two bars of an H6046 switch one by one; and an H1310
+ceiling fan that was stopped starts at the speed picked in Home Assistant.
 Take a Home Assistant backup first. Moving from wez's add-on: see
 [the migration steps](README.md#migrating-from-wezgovee2mqtt-zero-entity-loss).
 What to try, and how to report it: [TESTING.md](TESTING.md).
@@ -32,6 +33,16 @@ cannot recover by itself, and relies on being restarted.
 
 References such as `wez#739` are issues and pull requests in
 [wez/govee2mqtt](https://github.com/wez/govee2mqtt).
+
+## New since the ninety-eighth pre-release
+
+* **Ceiling fans H1310 and H1370: the fan speeds are no longer among the light's
+  effects.** Set them with the fan entity or the Fan Speed select. An automation that
+  picks "Speed 3" as an effect of the light keeps working, and the light keeps the
+  scene it was showing. The bridge's own web page listed the speeds with the scenes, so
+  the speed can no longer be set there. By MatrixJson (#96), who tried it on an H1310.
+* **Every way of setting a fan speed now starts a fan that is stopped**, and Home
+  Assistant shows it as on without a Govee account too. Not tried on a real fan.
 
 ## New since the ninety-seventh pre-release
 
