@@ -5,6 +5,13 @@ own entries below are maintained by hand, because its add-on versions are
 pinned in `addon/config.yaml` rather than tagged, and git-cliff sections the
 changelog by tag.
 
+## [2026.12.31.5] - 2026-12-31
+
+### 🐛 Bug Fixes
+
+- A light that goes back to its scene also keeps it in Home Assistant when the
+  light says that it plays a scene without saying which one, as the H7076 does
+
 ## [2026.12.31.4] - 2026-12-31
 
 ### 🐛 Bug Fixes
