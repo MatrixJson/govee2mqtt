@@ -2853,9 +2853,14 @@ impl Device {
         };
         if is_light_on {
             if let Some((scene, from_report)) = self.scene_before_off.take() {
-                if self.active_scene.is_none() && self.reported_light_mode.is_none() {
+                if self.active_scene.is_none() {
                     self.active_scene = Some(scene);
                     self.scene_from_report = from_report;
+                    // The light can report its mode just before it is known to
+                    // be on, often as a scene code that names no scene
+                    if let Some(report) = self.reported_light_mode {
+                        self.apply_light_mode_report(report);
+                    }
                 }
             }
         } else {
@@ -4646,6 +4651,32 @@ mod test {
         light.set_lan_device_status(status(false));
         light.set_reported_light_mode(LightModeReport::Other(0x15));
         light.set_lan_device_status(status(true));
+        assert_eq!(light.active_scene_name(), None);
+    }
+
+    #[test]
+    fn a_scene_code_with_no_name_does_not_end_the_scene_a_light_was_playing() {
+        let status = |on| LanDeviceStatus {
+            on,
+            ..LanDeviceStatus::default()
+        };
+        // What a light reports for any scene set through the Platform API
+        const UNNAMED_SCENE: LightModeReport = LightModeReport::Scene(100);
+        let mut light = light_with_scene_codes();
+        light.set_iot_device_status(status(true));
+        light.set_active_scene(Some("Neon City"));
+        light.scene_commanded = None;
+        light.set_reported_light_mode(UNNAMED_SCENE);
+        light.set_iot_device_status(status(false));
+        assert_eq!(light.active_scene_name(), None);
+        light.set_reported_light_mode(UNNAMED_SCENE);
+        light.set_iot_device_status(status(true));
+        assert_eq!(light.active_scene_name(), Some("Neon City"));
+
+        // A plain colour does end it
+        light.set_iot_device_status(status(false));
+        light.set_reported_light_mode(LightModeReport::Other(SOLID_COLOUR_MODE));
+        light.set_iot_device_status(status(true));
         assert_eq!(light.active_scene_name(), None);
     }
 
