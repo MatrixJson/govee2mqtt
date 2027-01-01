@@ -528,6 +528,9 @@ pub struct Device {
     scene_names_by_code: HashMap<u16, String>,
     /// Whether `active_scene` was named by the light, not set by the bridge
     scene_from_report: bool,
+    /// The scene that was playing when the light was switched off, and its
+    /// `scene_from_report`. See `follow_scene_through_power`.
+    scene_before_off: Option<(String, bool)>,
     /// The speed picked for the active effect, if one has been
     effect_speed: Option<u8>,
     /// The offered effects whose speed can be set
@@ -1999,7 +2002,7 @@ impl Device {
             .unwrap_or(true);
         self.lan_device_status.replace(status);
         self.last_lan_device_status_update.replace(Utc::now());
-        self.clear_scene_if_light_powered_off(self.compute_lan_device_state());
+        self.follow_scene_through_power(self.compute_lan_device_state());
         changed
     }
 
@@ -2039,7 +2042,7 @@ impl Device {
     pub fn set_iot_device_status(&mut self, status: LanDeviceStatus) {
         self.iot_device_status.replace(status);
         self.last_iot_device_status_update.replace(Utc::now());
-        self.clear_scene_if_light_powered_off(self.compute_iot_device_state());
+        self.follow_scene_through_power(self.compute_iot_device_state());
     }
 
     pub fn set_http_device_info(&mut self, info: HttpDeviceInfo) {
@@ -2206,7 +2209,7 @@ impl Device {
         }
         self.http_device_state.replace(state);
         self.last_http_device_state_update.replace(Utc::now());
-        self.clear_scene_if_light_powered_off(self.compute_http_device_state());
+        self.follow_scene_through_power(self.compute_http_device_state());
     }
 
     /// Whether a state reply of the Platform API is incomplete: it does not
@@ -2609,12 +2612,13 @@ impl Device {
     /// colors, so a poll-time color diff is not a reliable "scene ended" signal and
     /// caused the bridge to forget scenes it had correctly set. The scene is cleared
     /// by the explicit command paths that move the light to a solid color/temperature,
-    /// and by `clear_scene_if_light_powered_off` when the device reports the light off.
+    /// and by `follow_scene_through_power` when the device reports the light off.
     pub fn set_active_scene(&mut self, scene: Option<&str>) {
         if scene.is_some() {
             self.command_checks.forget_brightness();
         }
         self.active_scene = scene.map(|s| s.to_string());
+        self.scene_before_off = None;
         self.effect_speed = None;
         self.scene_from_report = false;
         self.reported_light_mode = None;
@@ -2838,10 +2842,28 @@ impl Device {
     /// false-positives the old color-diff check produced. Color changes while the
     /// light stays on remain "last applied by the bridge" until a bridge command
     /// moves it off the scene.
-    fn clear_scene_if_light_powered_off(&mut self, source_state: Option<DeviceState>) {
-        let is_light_off = source_state.map(|s| s.light_on.unwrap_or(s.on)) == Some(false);
-        if is_light_off {
-            self.active_scene.take();
+    ///
+    /// A light that is switched on again goes back to the scene it was playing.
+    /// Some, such as the H7076, never report which one, so the scene is kept
+    /// while the light is off. A colour or scene command discards it, and a
+    /// light that does report its mode has the last word.
+    fn follow_scene_through_power(&mut self, source_state: Option<DeviceState>) {
+        let Some(is_light_on) = source_state.map(|s| s.light_on.unwrap_or(s.on)) else {
+            return;
+        };
+        if is_light_on {
+            if let Some((scene, from_report)) = self.scene_before_off.take() {
+                if self.active_scene.is_none() && self.reported_light_mode.is_none() {
+                    self.active_scene = Some(scene);
+                    self.scene_from_report = from_report;
+                }
+            }
+        } else {
+            if let Some(scene) = self.active_scene.take() {
+                if self.device_type() == DeviceType::Light {
+                    self.scene_before_off = Some((scene, self.scene_from_report));
+                }
+            }
             self.effect_speed = None;
             self.pending_scene_restore = None;
             self.scene_from_report = false;
@@ -4577,6 +4599,54 @@ mod test {
         device.set_active_scene(Some("Aurora"));
         device.set_iot_device_status(animated_frame);
         assert_eq!(device.active_scene_name(), Some("Aurora"));
+    }
+
+    #[test]
+    fn a_light_switched_back_on_shows_the_scene_it_was_playing() {
+        let status = |on| LanDeviceStatus {
+            on,
+            ..LanDeviceStatus::default()
+        };
+        let mut light = Device::new("H7076", "AA:BB:CC:DD:EE:FF:42:2A");
+        light.set_lan_device_status(status(true));
+        light.set_active_scene(Some("Aurora"));
+        light.set_lan_device_status(status(false));
+        assert_eq!(light.active_scene_name(), None);
+        // A late report from before or after the command changes nothing
+        light.set_lan_device_status(status(true));
+        light.set_lan_device_status(status(false));
+        light.set_lan_device_status(status(false));
+        assert_eq!(light.active_scene_name(), None);
+        light.set_lan_device_status(status(true));
+        assert_eq!(light.active_scene_name(), Some("Aurora"));
+
+        // A colour set while it is off ends the scene for good
+        light.set_lan_device_status(status(false));
+        light.set_active_scene(None);
+        light.set_lan_device_status(status(true));
+        assert_eq!(light.active_scene_name(), None);
+    }
+
+    #[test]
+    fn a_light_that_reports_its_mode_outranks_the_scene_it_was_playing() {
+        let status = |on| LanDeviceStatus {
+            on,
+            ..LanDeviceStatus::default()
+        };
+        let mut light = light_with_scene_codes();
+        light.set_reported_light_mode(LightModeReport::Scene(33305));
+        light.set_lan_device_status(status(false));
+        light.set_lan_device_status(status(true));
+        assert_eq!(light.active_scene_name(), Some("Neon City"));
+        light.set_reported_light_mode(LightModeReport::Other(0x15));
+        assert_eq!(light.active_scene_name(), None);
+
+        // Also when it reports before it is known to be on
+        light.set_reported_light_mode(LightModeReport::Scene(33305));
+        light.set_lan_device_status(status(false));
+        light.set_reported_light_mode(LightModeReport::Other(0x15));
+        light.set_lan_device_status(status(true));
+        assert_eq!(light.active_scene_name(), None);
     }
 
     fn light_with_scene_codes() -> Device {
