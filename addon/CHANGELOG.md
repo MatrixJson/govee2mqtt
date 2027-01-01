@@ -5,6 +5,14 @@ own entries below are maintained by hand, because its add-on versions are
 pinned in `addon/config.yaml` rather than tagged, and git-cliff sections the
 changelog by tag.
 
+## [2026.12.31.4] - 2026-12-31
+
+### 🐛 Bug Fixes
+
+- A light that goes back to its scene when it is switched on again shows that
+  scene in Home Assistant. Some lights, such as the H7076, never say which
+  scene they went back to, so Home Assistant showed no effect
+
 ## [2026.12.31.3] - 2026-12-31
 
 This release brings in everything from
